@@ -21,6 +21,7 @@ import freechips.rocketchip.tile
 import boom.v3.exu.FUConstants._
 import boom.v3.common._
 import boom.v3.util.{BoomCoreStringPrefix}
+import midas.targetutils.SynthesizePrintf
 
 /**
  * Top level datapath that wraps the floating point issue window, regfile, and arithmetic units.
@@ -57,6 +58,9 @@ class FpPipeline(implicit p: Parameters) extends BoomModule with tile.HasFPUPara
     // TMA L3: FP issue valids and divider busy
     val perf_iss_valids = Output(Vec(fpIssueParams.issueWidth, Bool()))
     val perf_fdiv_busy  = Output(Bool())
+
+    // Pipeline trace runtime enable (from MMIO device, wired in core.scala)
+    val trace_en         = if (boomParams.enablePipelineTrace) Some(Input(Bool())) else None
   })
 
   //**********************************
@@ -273,6 +277,67 @@ class FpPipeline(implicit p: Parameters) extends BoomModule with tile.HasFPUPara
 
   for (w <- 0 until exe_units.length) {
     exe_units(w).io.req.bits.kill := io.flush_pipeline
+  }
+
+  //-------------------------------------------------------------
+  // **** FP Pipeline Trace ****
+  //-------------------------------------------------------------
+
+  if (PIPELINE_TRACE) {
+    val tsc = io.debug_tsc_reg
+    val trace_en = io.trace_en.get
+
+    // FP ISSUE — selected from FP issue queue
+    for (w <- 0 until exe_units.numFrfReaders) {
+      when (trace_en && iss_valids(w)) {
+        val u = iss_uops(w)
+        SynthesizePrintf(printf("PT %d %d iss 0x%x 0x%x fu=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.fu_code))
+      }
+    }
+
+    // FP REGISTER READ — operands read from FP register file
+    for (w <- 0 until exe_units.numFrfReaders) {
+      when (trace_en && fregister_read.io.exe_reqs(w).valid) {
+        val u = fregister_read.io.exe_reqs(w).bits.uop
+        SynthesizePrintf(printf("PT %d %d rrd 0x%x 0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst))
+      }
+    }
+
+    // FP EXECUTE — FP unit produces a result (writes FP regfile)
+    for (eu <- exe_units) {
+      if (eu.writesFrf) {
+        when (trace_en && eu.io.fresp.valid) {
+          val u = eu.io.fresp.bits.uop
+          SynthesizePrintf(printf("PT %d %d exe 0x%x 0x%x pdst=%d\n",
+            u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.pdst))
+        }
+      }
+    }
+
+    // FP-TO-INT — FPIU result heading to integer regfile (fmv.x.w, fcmp, fclass)
+    when (trace_en && io.to_int.valid) {
+      val u = io.to_int.bits.uop
+      SynthesizePrintf(printf("PT %d %d exe 0x%x 0x%x pdst=%d data=0x%x\n",
+        u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.pdst, io.to_int.bits.data))
+    }
+
+    // FP LOAD WRITEBACK — load data arriving into FP regfile
+    for (i <- 0 until memWidth) {
+      when (trace_en && io.ll_wports(i).valid) {
+        val u = io.ll_wports(i).bits.uop
+        SynthesizePrintf(printf("PT %d %d mem 0x%x 0x%x pdst=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.pdst))
+      }
+    }
+
+    // INT-TO-FP WRITEBACK — IFPU result arriving into FP regfile
+    when (trace_en && io.from_int.valid) {
+      val u = io.from_int.bits.uop
+      SynthesizePrintf(printf("PT %d %d exe 0x%x 0x%x pdst=%d\n",
+        u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.pdst))
+    }
   }
 
   override def toString: String =

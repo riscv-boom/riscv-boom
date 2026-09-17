@@ -124,6 +124,23 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
     }
   }
 
+  // Pipeline trace: assign a unique, monotonically increasing sequence number
+  // to each instruction entering the fetch buffer.  Only valid slots get a
+  // seqno from the running count; this avoids collisions when the fetch mask
+  // has gaps (e.g., [1,0,1,0] would otherwise assign the same seqno to slot 2
+  // and the next packet's slot 0).
+  if (boomParams.enablePipelineTrace) {
+    val seqno_counter = RegInit(0.U(64.W))
+    var seqno_offset = 0.U(log2Ceil(fetchWidth+1).W)
+    for (i <- 0 until fetchWidth) {
+      in_uops(i).debug_seqno := seqno_counter + seqno_offset
+      seqno_offset = seqno_offset + in_mask(i).asUInt
+    }
+    when (do_enq) {
+      seqno_counter := seqno_counter + PopCount(in_mask)
+    }
+  }
+
   // Step 2. Generate one-hot write indices.
   val enq_idxs = Wire(Vec(fetchWidth, UInt(numEntries.W)))
 

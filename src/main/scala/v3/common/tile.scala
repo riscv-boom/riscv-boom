@@ -157,6 +157,19 @@ class BoomTile private(
     Some(dev)
   } else None
 
+  // Pipeline Trace Control MMIO Device (optional)
+  val pipelineTraceDevice = if (boomParams.core.enablePipelineTrace) {
+    val params = BoomPipelineTraceParams(
+      address = 0x10100000L + tileId * 0x1000L,
+      enOnStartup = boomParams.core.pipelineTraceEnOnStartup,
+      periodicEnOnStartup = boomParams.core.pipelineTracePeriodicEn,
+      defaultIntervalPeriod = boomParams.core.pipelineTraceIntervalPeriod,
+      defaultIntervalLength = boomParams.core.pipelineTraceIntervalLength)
+    val dev = LazyModule(new BoomPipelineTraceDevice(params, xBytes))
+    connectTLSlave(dev.node, xBytes)
+    Some(dev)
+  } else None
+
   // BundleBridge sink for L2 performance counters (wired from subsystem via diplomacy)
   val l2PerfCounterSinkNode: Option[BundleBridgeSink[Vec[UInt]]] = if (boomParams.core.enableTMACounters) {
     Some(BundleBridgeSink[Vec[UInt]](Some(() => Vec(BoomPerfCounterConsts.L2_NUM_COUNTERS, UInt(64.W))))) // sized to L2_NUM_COUNTERS (18)
@@ -261,6 +274,16 @@ class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer){
 
   // L2 performance counters received via BundleBridge diplomacy from subsystem
   val l2PerfCounters = outer.l2PerfCounterSinkNode.map(_.bundle)
+
+  // Pipeline Trace Control MMIO wiring
+  outer.pipelineTraceDevice.foreach { dev =>
+    core.io.pipeline_trace_ctrl.foreach { ctrl =>
+      ctrl.trace_enable    := dev.module.io.trace_enable
+      ctrl.periodic_en     := dev.module.io.periodic_en
+      ctrl.interval_period := dev.module.io.interval_period
+      ctrl.interval_length := dev.module.io.interval_length
+    }
+  }
 
   // TMA Performance Counter MMIO wiring
   outer.perfCounterDevice.foreach { dev =>
