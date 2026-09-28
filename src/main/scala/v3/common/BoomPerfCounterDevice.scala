@@ -132,6 +132,10 @@ import midas.targetutils.SynthesizePrintf
 // --- Another control ---
 //   0x378: control2 (W: bit 0 = snapshot2, bit 1 = release snapshot2, R: 0)
 //   0x380: read_select (W: 0 = read default, 1 = read snapshot, 2 = read snapshot2, 3 = read live, R: 0)
+// --- FESVR-compatible 32-bit control ---
+// 0x388: control32 (W: bit 0 = dump (one hot trigger), 1 = cycle count trigger; 2 = instret trigger; 3 = if 1 then periodic printf else exact match)
+// 0x38c: trigger_low32
+// 0x390: trigger_high32
 
 object BoomPerfCounterConsts {
   val CORE_NUM_COUNTERS = 60
@@ -206,19 +210,7 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
       snapshotValid := false.B
     }
 
-    // Control2 write handler (independent snapshot2 for software-printf delta)
-    val controlWrite2     = RegInit(0.U(64.W))
-    val controlWrite2Valid = RegInit(false.B)
-    when (controlWrite2(0) && controlWrite2Valid) {
-      for (i <- 0 until BoomPerfCounterConsts.NUM_COUNTERS) {
-        snapshot2(i) := io.counters(i)
-      }
-      snapshot2Valid := true.B
-    }
-    when (controlWrite2(1) && controlWrite2Valid) {
-      snapshot2Valid := false.B
-    }
-    when (controlWrite(2) && controlWriteValid) {
+    def SynthPrintfPerfCounters(select_diff: Bool) = {
       // Dump all counters to simulation console
       // When a snapshot is active, print (live - snapshot) to isolate the
       // region between TMA_SNAPSHOT() and TMA_DUMP() calls in software.
@@ -270,10 +262,70 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
         "l2_demand_miss_pending")
       SynthesizePrintf(printf("===== TMA PERFORMANCE COUNTERS =====\n"))
       for (i <- 0 until BoomPerfCounterConsts.NUM_COUNTERS) {
-        val value = Mux(snapshotValid, io.counters(i) - snapshot(i), io.counters(i))
+        val value = Mux(select_diff, io.counters(i) - snapshot(i), io.counters(i))
         SynthesizePrintf(printf(s"  %24s = %%d\n".format(names(i)), value))
       }
       SynthesizePrintf(printf("====================================\n"))
+    }
+
+    // Control2 write handler (independent snapshot2 for software-printf delta)
+    val controlWrite2     = RegInit(0.U(64.W))
+    val controlWrite2Valid = RegInit(false.B)
+    when (controlWrite2(0) && controlWrite2Valid) {
+      for (i <- 0 until BoomPerfCounterConsts.NUM_COUNTERS) {
+        snapshot2(i) := io.counters(i)
+      }
+      snapshot2Valid := true.B
+    }.elsewhen(controlWrite2(1) && controlWrite2Valid) {
+      snapshot2Valid := false.B
+    }
+
+    val control32 = RegInit(0.U(32.W))
+    val control32Valid = RegInit(false.B)
+    val trigger_low32 = RegInit(0.U(32.W))
+    val trigger_high32 = RegInit(0.U(32.W))
+    val trigger64 = Cat(trigger_high32, trigger_low32)
+
+    // bit 0 = dump (one hot trigger)
+    // 1 = cycle count trigger
+    // 2 = instret trigger
+    // 3 = if 1 then periodic printf else exact match)
+    val control32Dump = control32(0)
+    val control32CycleTrigger = control32(1)
+    val control32InstretTrigger = control32(2)
+    val control32PeriodicPrintf = control32(3)
+    val triggerSrc = Mux(control32CycleTrigger, io.counters(0), io.counters(1))
+    val triggerArmed = control32CycleTrigger || control32InstretTrigger
+
+    // trigSrc / trigger64
+    val trigDiv = Module(new freechips.rocketchip.rocket.MulDiv(
+      freechips.rocketchip.rocket.MulDivParams(mulUnroll = 0, divUnroll = 4, divEarlyOut = true),
+      width = 64))
+    trigDiv.io.req.valid    := control32PeriodicPrintf && (trigger64 =/= 0.U) && !control32Valid && triggerArmed
+    trigDiv.io.req.bits.fn  := freechips.rocketchip.rocket.ALU.FN_DIVU
+    trigDiv.io.req.bits.dw  := true.B // DW_64
+    trigDiv.io.req.bits.in1 := triggerSrc
+    trigDiv.io.req.bits.in2 := trigger64
+    trigDiv.io.req.bits.tag := 0.U
+    trigDiv.io.resp.ready   := true.B
+    trigDiv.io.kill         := control32Valid
+
+    val trigDivResult = RegNext(trigDiv.io.resp.bits.data)
+    val trigDivResultValid = RegNext(trigDiv.io.resp.valid)
+    val trigDivResultReg = RegEnable(trigDivResult, trigDivResultValid)
+    
+    val doPeriodicPrintf = trigDivResultValid &&
+                          (trigDivResult =/= trigDivResultReg) &&
+                          control32PeriodicPrintf
+
+    val triggerSrcReg = RegNext(triggerSrc)
+    val doMatchPrintf = !(triggerSrc < trigger64) &&
+                        (triggerSrcReg < trigger64) &&
+                        !control32PeriodicPrintf &&
+                        triggerArmed
+    val softwareDump = controlWrite(2) && controlWriteValid
+    when (softwareDump || (control32Dump && control32Valid) || doPeriodicPrintf || doMatchPrintf) {
+      SynthPrintfPerfCounters(softwareDump && snapshotValid)
     }
 
     // Build register map: control at 0x000, then counters at 0x008..0x370,
@@ -299,6 +351,27 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
       }))),
       0x380 -> Seq(RegField(64, readSelect, RegWriteFn((valid, data) => {
         when (valid) { readSelect := data }
+        true.B
+      }))),
+      0x388 -> Seq(RegField(32, control32, RegWriteFn((valid, data) => {
+        when (valid) {
+          control32     := data
+          control32Valid := true.B
+        } .otherwise {
+          control32Valid := false.B
+        }
+        true.B
+      }))),
+      0x38c -> Seq(RegField(32, trigger_low32, RegWriteFn((valid, data) => {
+        when (valid) {
+          trigger_low32     := data
+        }
+        true.B
+      }))),
+      0x390 -> Seq(RegField(32, trigger_high32, RegWriteFn((valid, data) => {
+        when (valid) {
+          trigger_high32     := data
+        }
         true.B
       })))
     ) ++ (0 until BoomPerfCounterConsts.NUM_COUNTERS).map { i =>
