@@ -44,6 +44,7 @@ import boom.v3.common._
 import boom.v3.ifu.{GlobalHistory, HasBoomFrontendParameters}
 import boom.v3.exu.FUConstants._
 import boom.v3.util._
+import midas.targetutils.SynthesizePrintf
 
 /**
  * Top level core object that connects the Frontend to the rest of the pipeline.
@@ -63,6 +64,13 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val fcsr_rm = UInt(freechips.rocketchip.tile.FPConstants.RM_SZ.W)
     val tma_counters = if (boomParams.enableTMACounters)
       Some(Output(Vec(BoomPerfCounterConsts.NUM_COUNTERS, UInt(xLen.W)))) else None
+    val pipeline_trace_ctrl = if (boomParams.enablePipelineTrace)
+      Some(Input(new Bundle {
+        val trace_enable    = Bool()
+        val periodic_en     = Bool()
+        val interval_period = UInt(64.W)
+        val interval_length = UInt(64.W)
+      })) else None
   })
 
   io.ptw_tlb := DontCare
@@ -2074,6 +2082,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   if (usingFPU) {
     fp_pipeline.io.debug_tsc_reg := debug_tsc_reg
+    // trace_en is wired later in the PIPELINE_TRACE block (after periodic logic computes it)
   }
 
   //-------------------------------------------------------------
@@ -2151,6 +2160,126 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
         new_ghist)
     }
     debug_ghist := new_ghist
+  }
+
+  //-------------------------------------------------------------
+  // **** Full Pipeline Trace ****
+  //-------------------------------------------------------------
+  // One line per stage per instruction, prefixed with "PT" and a sequence
+  // number.  Post-process with `grep ^PT | sort -k2,2n -s` to group by
+  // instruction.  Gated by enablePipelineTrace; zero overhead when off.
+
+  if (PIPELINE_TRACE) {
+    val tsc = debug_tsc_reg
+    val ctrl = io.pipeline_trace_ctrl.get
+
+    // Periodic mode: count retired instructions, trace for intervalLength
+    // at the start of each intervalPeriod.
+    val retire_counter = RegInit(0.U(64.W))
+    val num_retiring = PopCount(rob.io.commit.arch_valids.asUInt)
+    retire_counter := Mux(retire_counter +& num_retiring >= ctrl.interval_period && ctrl.interval_period =/= 0.U,
+                          0.U,
+                          retire_counter + num_retiring)
+    val periodic_active = !ctrl.periodic_en || (retire_counter < ctrl.interval_length)
+
+    val trace_en = ctrl.trace_enable && periodic_active
+
+    // Wire trace_en to FP pipeline (it has its own FP-stage trace printfs)
+    if (usingFPU) {
+      fp_pipeline.io.trace_en.get := trace_en
+    }
+
+    // FETCH — instructions entering decode from fetch buffer
+    for (w <- 0 until coreWidth) {
+      when (trace_en && io.ifu.fetchpacket.fire && io.ifu.fetchpacket.bits.uops(w).valid) {
+        val u = io.ifu.fetchpacket.bits.uops(w).bits
+        SynthesizePrintf(printf("PT %d %d fet 0x%x 0x%x ftq=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.ftq_idx))
+      }
+    }
+
+    // DECODE — instruction fires past decode
+    for (w <- 0 until coreWidth) {
+      when (trace_en && dec_fire(w)) {
+        val u = dec_uops(w)
+        SynthesizePrintf(printf("PT %d %d dec 0x%x DASM(0x%x)\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst))
+      }
+    }
+
+    // DISPATCH — leaves rename/dispatch, enters ROB + issue queue
+    for (w <- 0 until coreWidth) {
+      when (trace_en && dis_fire(w)) {
+        val u = dis_uops(w)
+        SynthesizePrintf(printf("PT %d %d dis 0x%x 0x%x rob=%d iq=%d ldq=%d stq=%d pdst=%d prs1=%d prs2=%d stale=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+          u.rob_idx, u.iq_type, u.ldq_idx, u.stq_idx,
+          u.pdst, u.prs1, u.prs2, u.stale_pdst))
+      }
+    }
+
+    // ISSUE — selected from issue queue
+    for (w <- 0 until exe_units.numIrfReaders) {
+      when (trace_en && iss_valids(w)) {
+        val u = iss_uops(w)
+        SynthesizePrintf(printf("PT %d %d iss 0x%x 0x%x fu=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.fu_code))
+      }
+    }
+
+    // REGISTER READ — operands read, going to execute
+    for (w <- 0 until exe_units.numIrfReaders) {
+      when (trace_en && iregister_read.io.exe_reqs(w).valid) {
+        val u = iregister_read.io.exe_reqs(w).bits.uop
+        SynthesizePrintf(printf("PT %d %d rrd 0x%x 0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst))
+      }
+    }
+
+    // EXECUTE / WRITEBACK — functional unit produces a result
+    for (i <- 0 until exe_units.length) {
+      if (exe_units(i).writesIrf) {
+        when (trace_en && exe_units(i).io.iresp.valid) {
+          val u = exe_units(i).io.iresp.bits.uop
+          SynthesizePrintf(printf("PT %d %d exe 0x%x 0x%x pdst=%d data=0x%x\n",
+            u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+            u.pdst, exe_units(i).io.iresp.bits.data))
+        }
+      }
+    }
+
+    // MEMORY — load data returns from the memory system
+    for (i <- 0 until memWidth) {
+      when (trace_en && mem_resps(i).valid) {
+        val u = mem_resps(i).bits.uop
+        SynthesizePrintf(printf("PT %d %d mem 0x%x 0x%x pdst=%d data=0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+          u.pdst, mem_resps(i).bits.data))
+      }
+    }
+
+    // COMMIT — ROB retires instruction
+    for (w <- 0 until coreWidth) {
+      when (trace_en && rob.io.commit.arch_valids(w)) {
+        val u = rob.io.commit.uops(w)
+        SynthesizePrintf(printf("PT %d %d com 0x%x DASM(0x%x) rd=%d data=0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+          u.ldst, rob.io.commit.debug_wdata(w)))
+      }
+    }
+
+    // MISPREDICT — branch resolution detects wrong path
+    when (trace_en && brupdate.b2.mispredict) {
+      val u = brupdate.b2.uop
+      SynthesizePrintf(printf("PT %d %d mis 0x%x 0x%x tgt=0x%x\n",
+        u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+        brupdate.b2.jalr_target))
+    }
+
+    // FLUSH — full pipeline flush (exception, etc.)
+    when (trace_en && RegNext(rob.io.flush.valid)) {
+      SynthesizePrintf(printf("PT 0 %d flush\n", tsc))
+    }
   }
 
   // TODO: Does anyone want this debugging functionality?

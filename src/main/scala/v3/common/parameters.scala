@@ -108,7 +108,12 @@ case class BoomCoreParams(
   enableCommitLogPrintf: Boolean = false,
   enableCommitLogHumanReadable: Boolean = false,
   enableBranchPrintf: Boolean = false,
-  enableMemtracePrintf: Boolean = false
+  enableMemtracePrintf: Boolean = false,
+  enablePipelineTrace: Boolean = false,
+  pipelineTraceEnOnStartup: Boolean = true,
+  pipelineTracePeriodicEn: Boolean = false,
+  pipelineTraceIntervalPeriod: Int = 0,
+  pipelineTraceIntervalLength: Int = 0
 
 // DOC include end: BOOM Parameters
 ) extends freechips.rocketchip.tile.CoreParams
@@ -301,6 +306,7 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val COMMIT_LOG_HUMAN_READABLE = boomParams.enableCommitLogHumanReadable // also emit DASM(%x) for spike-dasm disassembly
   val BRANCH_PRINTF       = boomParams.enableBranchPrintf // dump branch predictor results
   val MEMTRACE_PRINTF     = boomParams.enableMemtracePrintf // dump trace of memory accesses to L1D for debugging
+  val PIPELINE_TRACE      = boomParams.enablePipelineTrace // full pipeline trace: one line per stage per instruction
 
   //************************************
   // Other Non/Should-not-be sythesizable modules
