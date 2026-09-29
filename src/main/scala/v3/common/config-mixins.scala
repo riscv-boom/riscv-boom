@@ -126,6 +126,17 @@ class WithBoomTMASimDump extends Config((site, here, up) => {
   }
 })
 
+// Undo WithBoomTMASimDump for flows that can't host the DPI-C blackbox
+// (e.g. FireSim configs derived from Verilator configs that enable it).
+class WithoutBoomTMASimDump extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
+      enableTMASimDump = false
+    )))
+    case other => other
+  }
+})
+
 class WithNBoomPerfCounters(n: Int) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
