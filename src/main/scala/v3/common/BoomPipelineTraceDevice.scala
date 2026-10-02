@@ -17,8 +17,12 @@
 //   offset 0x10: INTERVAL_LENGTH (64-bit R/W)
 //     Number of retired instructions to trace at start of each period.
 //     Must be <= INTERVAL_PERIOD (otherwise always on). Default: defaultIntervalLength = 0.
+//   offset 0x18: START_CYCLE (64-bit R/W)
+//     Nothing is traced before this cycle (the core's cycle counter, the tsc column of
+//     the trace). Periods start counting retired instructions from it, if it is set
+//     before it is reached. Default: defaultStartCycle = 0 (from reset).
 //
-// Effective trace active = trace_enable AND
+// Effective trace active = trace_enable AND cycle >= start AND
 //   (NOT periodic_en OR (retire_counter mod period) < length)
 
 package boom.v3.common
@@ -35,13 +39,15 @@ case class BoomPipelineTraceParams(
   enOnStartup: Boolean = true,
   periodicEnOnStartup: Boolean = false,
   defaultIntervalPeriod: Int = 0,
-  defaultIntervalLength: Int = 0)
+  defaultIntervalLength: Int = 0,
+  defaultStartCycle: BigInt = 0)
 
 class BoomPipelineTraceIO extends Bundle {
   val trace_enable = Output(Bool())
   val periodic_en  = Output(Bool())
   val interval_period = Output(UInt(64.W))
   val interval_length = Output(UInt(64.W))
+  val start_cycle     = Output(UInt(64.W))
 }
 
 class BoomPipelineTraceDevice(val params: BoomPipelineTraceParams, beatBytes: Int)(implicit p: Parameters)
@@ -63,18 +69,21 @@ class BoomPipelineTraceDevice(val params: BoomPipelineTraceParams, beatBytes: In
     val periodic_en     = RegInit(outer.params.periodicEnOnStartup.B)
     val interval_period = RegInit(outer.params.defaultIntervalPeriod.U(64.W))
     val interval_length = RegInit(outer.params.defaultIntervalLength.U(64.W))
+    val start_cycle     = RegInit(outer.params.defaultStartCycle.U(64.W))
 
     io.trace_enable    := trace_enable
     io.periodic_en     := periodic_en
     io.interval_period := interval_period
     io.interval_length := interval_length
+    io.start_cycle     := start_cycle
 
     outer.node.regmap(
       0x00 -> Seq(RegField(1, trace_enable, RegFieldDesc("trace_enable", "Pipeline trace master enable")),
                   RegField(1, periodic_en,  RegFieldDesc("periodic_en", "Periodic trace mode enable")),
                   RegField(62)),  // reserved bits 63:2
       0x08 -> Seq(RegField(64, interval_period, RegFieldDesc("interval_period", "Retired instructions per period"))),
-      0x10 -> Seq(RegField(64, interval_length, RegFieldDesc("interval_length", "Retired instructions to trace per period")))
+      0x10 -> Seq(RegField(64, interval_length, RegFieldDesc("interval_length", "Retired instructions to trace per period"))),
+      0x18 -> Seq(RegField(64, start_cycle,     RegFieldDesc("start_cycle", "No tracing before this cycle; periods start here")))
     )
   }
 }

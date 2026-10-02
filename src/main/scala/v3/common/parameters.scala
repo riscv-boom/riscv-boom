@@ -113,7 +113,10 @@ case class BoomCoreParams(
   pipelineTraceEnOnStartup: Boolean = true,
   pipelineTracePeriodicEn: Boolean = false,
   pipelineTraceIntervalPeriod: Int = 0,
-  pipelineTraceIntervalLength: Int = 0
+  pipelineTraceIntervalLength: Int = 0,
+  pipelineTraceStartCycle: BigInt = 0,
+  tmaControl32OnStartup: BigInt = 0,  // BoomPerfCounterDevice control32 reset value
+  tmaTriggerOnStartup: BigInt = 0     // BoomPerfCounterDevice trigger reset value
 
 // DOC include end: BOOM Parameters
 ) extends freechips.rocketchip.tile.CoreParams

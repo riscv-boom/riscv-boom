@@ -151,7 +151,10 @@ class BoomTile private(
 
   // TMA Performance Counter MMIO Device (optional)
   val perfCounterDevice = if (boomParams.core.enableTMACounters) {
-    val params = BoomPerfCounterParams(address = 0x10030000L + tileId * 0x1000L)
+    val params = BoomPerfCounterParams(
+      address = 0x10030000L + tileId * 0x1000L,
+      control32OnStartup = boomParams.core.tmaControl32OnStartup,
+      triggerOnStartup = boomParams.core.tmaTriggerOnStartup)
     val dev = LazyModule(new BoomPerfCounterDevice(params, xBytes))
     connectTLSlave(dev.node, xBytes)
     Some(dev)
@@ -164,7 +167,8 @@ class BoomTile private(
       enOnStartup = boomParams.core.pipelineTraceEnOnStartup,
       periodicEnOnStartup = boomParams.core.pipelineTracePeriodicEn,
       defaultIntervalPeriod = boomParams.core.pipelineTraceIntervalPeriod,
-      defaultIntervalLength = boomParams.core.pipelineTraceIntervalLength)
+      defaultIntervalLength = boomParams.core.pipelineTraceIntervalLength,
+      defaultStartCycle = boomParams.core.pipelineTraceStartCycle)
     val dev = LazyModule(new BoomPipelineTraceDevice(params, xBytes))
     connectTLSlave(dev.node, xBytes)
     Some(dev)
@@ -282,6 +286,7 @@ class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer){
       ctrl.periodic_en     := dev.module.io.periodic_en
       ctrl.interval_period := dev.module.io.interval_period
       ctrl.interval_length := dev.module.io.interval_length
+      ctrl.start_cycle     := dev.module.io.start_cycle
     }
   }
 

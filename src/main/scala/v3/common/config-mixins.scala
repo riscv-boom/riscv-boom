@@ -64,7 +64,8 @@ class WithBoomPipelineTrace(
     enOnStartup: Boolean = true,
     periodicEn: Boolean = false,
     intervalPeriod: Int = 0,
-    intervalLength: Int = 0
+    intervalLength: Int = 0,
+    startCycle: BigInt = 0
 ) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
@@ -72,7 +73,8 @@ class WithBoomPipelineTrace(
       pipelineTraceEnOnStartup = enOnStartup,
       pipelineTracePeriodicEn = periodicEn,
       pipelineTraceIntervalPeriod = intervalPeriod,
-      pipelineTraceIntervalLength = intervalLength
+      pipelineTraceIntervalLength = intervalLength,
+      pipelineTraceStartCycle = startCycle
     )))
     case other => other
   }
@@ -85,6 +87,26 @@ class WithBoomTMACounters extends Config((site, here, up) => {
       enableMemOrderCounters = true
     )))
     case other => other
+  }
+})
+
+// Reset values for the BoomPerfCounterDevice printf trigger
+class WithBoomTMAPrintfTrigger(
+    trigger: BigInt,
+    cycleTrigger: Boolean = false,
+    instretTrigger: Boolean = false,
+    periodic: Boolean = false
+) extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => {
+    require(!(cycleTrigger && instretTrigger), "WithBoomTMAPrintfTrigger: pick cycleTrigger or instretTrigger, not both")
+    val control32 = (if (cycleTrigger) 0x2 else 0) | (if (instretTrigger) 0x4 else 0) | (if (periodic) 0x8 else 0)
+    up(TilesLocated(InSubsystem), site) map {
+      case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
+        tmaControl32OnStartup = control32,
+        tmaTriggerOnStartup = trigger
+      )))
+      case other => other
+    }
   }
 })
 

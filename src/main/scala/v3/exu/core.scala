@@ -70,6 +70,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
         val periodic_en     = Bool()
         val interval_period = UInt(64.W)
         val interval_length = UInt(64.W)
+        val start_cycle     = UInt(64.W)
       })) else None
   })
 
@@ -2172,17 +2173,18 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   if (PIPELINE_TRACE) {
     val tsc = debug_tsc_reg
     val ctrl = io.pipeline_trace_ctrl.get
+    val started = tsc >= ctrl.start_cycle
 
     // Periodic mode: count retired instructions, trace for intervalLength
-    // at the start of each intervalPeriod.
+    // at the start of each intervalPeriod, with the first period beginning at start_cycle.
     val retire_counter = RegInit(0.U(64.W))
     val num_retiring = PopCount(rob.io.commit.arch_valids.asUInt)
-    retire_counter := Mux(retire_counter +& num_retiring >= ctrl.interval_period && ctrl.interval_period =/= 0.U,
+    retire_counter := Mux(!started || (retire_counter +& num_retiring >= ctrl.interval_period && ctrl.interval_period =/= 0.U),
                           0.U,
                           retire_counter + num_retiring)
     val periodic_active = !ctrl.periodic_en || (retire_counter < ctrl.interval_length)
 
-    val trace_en = ctrl.trace_enable && periodic_active
+    val trace_en = ctrl.trace_enable && started && periodic_active
 
     // Wire trace_en to FP pipeline (it has its own FP-stage trace printfs)
     if (usingFPU) {
