@@ -132,10 +132,11 @@ import midas.targetutils.SynthesizePrintf
 // --- Another control ---
 //   0x378: control2 (W: bit 0 = snapshot2, bit 1 = release snapshot2, R: 0)
 //   0x380: read_select (W: 0 = read default, 1 = read snapshot, 2 = read snapshot2, 3 = read live, R: 0)
-// --- FESVR-compatible 32-bit control ---
-// 0x388: control32 (W: bit 0 = dump (one hot trigger), 1 = cycle count trigger; 2 = instret trigger; 3 = if 1 then periodic printf else exact match)
-// 0x38c: trigger_low32
-// 0x390: trigger_high32
+// --- Printf trigger (host-programmable with +init_write) ---
+//   0x388: control32 (32-bit W: bit 0 = dump (one hot trigger), 1 = cycle count trigger; 2 = instret trigger;
+//          3 = if 1 then periodic printf else exact match). Reset value: control32OnStartup.
+//   0x390: trigger (64-bit R/W; write with +init_write=<addr>:<value>:8). Reset value: triggerOnStartup.
+//   Reset values come from WithBoomTMAPrintfTrigger.
 
 object BoomPerfCounterConsts {
   val CORE_NUM_COUNTERS = 60
@@ -151,7 +152,9 @@ object BoomPerfCounterConsts {
 }
 
 case class BoomPerfCounterParams(
-  address: BigInt = 0x10030000L
+  address: BigInt = 0x10030000L,
+  control32OnStartup: BigInt = 0,
+  triggerOnStartup: BigInt = 0
 )
 
 class BoomPerfCounterIO extends Bundle {
@@ -280,11 +283,9 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
       snapshot2Valid := false.B
     }
 
-    val control32 = RegInit(0.U(32.W))
+    val control32 = RegInit(params.control32OnStartup.U(32.W))
     val control32Valid = RegInit(false.B)
-    val trigger_low32 = RegInit(0.U(32.W))
-    val trigger_high32 = RegInit(0.U(32.W))
-    val trigger64 = Cat(trigger_high32, trigger_low32)
+    val trigger64 = RegInit(params.triggerOnStartup.U(64.W))
 
     // bit 0 = dump (one hot trigger)
     // 1 = cycle count trigger
@@ -329,7 +330,7 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
     }
 
     // Build register map: control at 0x000, then counters at 0x008..0x370,
-    // then control2 at 0x378 and read_select at 0x380.
+    // then control2 at 0x378, read_select at 0x380, control32 at 0x388 and trigger at 0x390.
     val regmapEntries = Seq(
       0x000 -> Seq(RegField(64, controlWrite, RegWriteFn((valid, data) => {
         when (valid) {
@@ -362,18 +363,7 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
         }
         true.B
       }))),
-      0x38c -> Seq(RegField(32, trigger_low32, RegWriteFn((valid, data) => {
-        when (valid) {
-          trigger_low32     := data
-        }
-        true.B
-      }))),
-      0x390 -> Seq(RegField(32, trigger_high32, RegWriteFn((valid, data) => {
-        when (valid) {
-          trigger_high32     := data
-        }
-        true.B
-      })))
+      0x390 -> Seq(RegField(64, trigger64))
     ) ++ (0 until BoomPerfCounterConsts.NUM_COUNTERS).map { i =>
       (0x008 + i * 0x008) -> Seq(RegField.r(64, readValues(i)))
     }
