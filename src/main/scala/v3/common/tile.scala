@@ -168,7 +168,7 @@ class BoomTile private(
       periodicEnOnStartup = boomParams.core.pipelineTracePeriodicEn,
       defaultIntervalPeriod = boomParams.core.pipelineTraceIntervalPeriod,
       defaultIntervalLength = boomParams.core.pipelineTraceIntervalLength,
-      defaultStartCycle = boomParams.core.pipelineTraceStartCycle)
+      defaultStartInstret = boomParams.core.pipelineTraceStartInstret)
     val dev = LazyModule(new BoomPipelineTraceDevice(params, xBytes))
     connectTLSlave(dev.node, xBytes)
     Some(dev)
@@ -286,7 +286,7 @@ class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer){
       ctrl.periodic_en     := dev.module.io.periodic_en
       ctrl.interval_period := dev.module.io.interval_period
       ctrl.interval_length := dev.module.io.interval_length
-      ctrl.start_cycle     := dev.module.io.start_cycle
+      ctrl.start_instret   := dev.module.io.start_instret
     }
   }
 

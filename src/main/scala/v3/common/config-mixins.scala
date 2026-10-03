@@ -65,7 +65,7 @@ class WithBoomPipelineTrace(
     periodicEn: Boolean = false,
     intervalPeriod: Int = 0,
     intervalLength: Int = 0,
-    startCycle: BigInt = 0
+    startInstret: BigInt = 0
 ) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
@@ -74,7 +74,7 @@ class WithBoomPipelineTrace(
       pipelineTracePeriodicEn = periodicEn,
       pipelineTraceIntervalPeriod = intervalPeriod,
       pipelineTraceIntervalLength = intervalLength,
-      pipelineTraceStartCycle = startCycle
+      pipelineTraceStartInstret = startInstret
     )))
     case other => other
   }

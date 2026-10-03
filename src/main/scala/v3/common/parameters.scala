@@ -114,7 +114,7 @@ case class BoomCoreParams(
   pipelineTracePeriodicEn: Boolean = false,
   pipelineTraceIntervalPeriod: Int = 0,
   pipelineTraceIntervalLength: Int = 0,
-  pipelineTraceStartCycle: BigInt = 0,
+  pipelineTraceStartInstret: BigInt = 0,
   tmaControl32OnStartup: BigInt = 0,  // BoomPerfCounterDevice control32 reset value
   tmaTriggerOnStartup: BigInt = 0     // BoomPerfCounterDevice trigger reset value
 
