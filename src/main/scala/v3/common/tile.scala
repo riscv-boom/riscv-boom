@@ -6,7 +6,7 @@
 package boom.v3.common
 
 import chisel3._
-import chisel3.util.{RRArbiter, Queue}
+import chisel3.util.{RRArbiter, Queue, log2Ceil}
 
 import scala.collection.mutable.{ListBuffer}
 
@@ -174,6 +174,17 @@ class BoomTile private(
     Some(dev)
   } else None
 
+  /** Instructions retired each cycle (0..coreWidth: a few wires), for
+   *  instret-gated devices outside the tile, e.g. chipyard's TLBusTracer, which
+   *  sums it from reset into the same count as the core's debug_irt_reg.
+   *  Broadcast, so it may have no consumers. It leaves the tile as plain wires:
+   *  a consumer sees it correctly only in the tile's own clock domain (a
+   *  SynchronousCrossing). */
+  val retiredSourceNode = BundleBridgeSource(() => UInt(log2Ceil(boomParams.core.decodeWidth + 1).W))
+  val retiredNexusNode = BundleBroadcast[UInt]()
+  val retiredNode: BundleBridgeOutwardNode[UInt] =
+    BundleBridgeNameNode("retired") :*= retiredNexusNode := retiredSourceNode
+
   // BundleBridge sink for L2 performance counters (wired from subsystem via diplomacy)
   val l2PerfCounterSinkNode: Option[BundleBridgeSink[Vec[UInt]]] = if (boomParams.core.enableTMACounters) {
     Some(BundleBridgeSink[Vec[UInt]](Some(() => Vec(BoomPerfCounterConsts.L2_NUM_COUNTERS, UInt(64.W))))) // sized to L2_NUM_COUNTERS (18)
@@ -200,6 +211,7 @@ class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer){
 
   // Pass through various external constants and reports
   outer.traceSourceNode.bundle <> core.io.trace
+  outer.retiredSourceNode.bundle := core.io.retired
   outer.bpwatchSourceNode.bundle <> DontCare // core.io.bpwatch
   core.io.hartid := outer.hartIdSinkNode.bundle
 

@@ -61,6 +61,9 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val lsu = Flipped(new boom.v3.lsu.LSUCoreIO)
     val ptw_tlb = new freechips.rocketchip.rocket.TLBPTWIO()
     val trace = Output(new TraceBundle)
+    // Instructions retired this cycle (what debug_irt_reg counts), for
+    // instret-gated debug devices outside the tile (BoomTile.retiredNode).
+    val retired = Output(UInt(log2Ceil(coreWidth + 1).W))
     val fcsr_rm = UInt(freechips.rocketchip.tile.FPConstants.RM_SZ.W)
     val tma_counters = if (boomParams.enableTMACounters)
       Some(Output(Vec(BoomPerfCounterConsts.NUM_COUNTERS, UInt(xLen.W)))) else None
@@ -428,6 +431,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   debug_irt_reg := debug_irt_reg + PopCount(rob.io.commit.arch_valids.asUInt)
   dontTouch(debug_tsc_reg)
   dontTouch(debug_irt_reg)
+  io.retired := PopCount(rob.io.commit.arch_valids.asUInt)
 
   //****************************************
   // Print-out information about the machine
