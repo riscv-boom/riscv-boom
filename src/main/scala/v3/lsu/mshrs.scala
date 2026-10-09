@@ -234,8 +234,13 @@ class BoomMSHR(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()(p)
   } .elsewhen (state === s_refill_req) {
     io.mem_acquire.valid := true.B
     // TODO: Use AcquirePerm if just doing permissions acquire
+    // A refill started by the L1D prefetcher (no demand merged in yet) uses this
+    // MSHR's id in the prefetch range, so the L2 can tell it from a demand miss.
+    val acquire_source = if (enablePrefetching) {
+      Mux(isPrefetch(req.uop.mem_cmd) && !has_demand, BoomDCacheSourceIds.pfBase(cfg.nMSHRs).U +& io.id, io.id)
+    } else io.id
     io.mem_acquire.bits  := edge.AcquireBlock(
-      fromSource      = io.id,
+      fromSource      = acquire_source,
       toAddress       = Cat(req_tag, req_idx) << blockOffBits,
       lgSize          = lgCacheBlockBytes.U,
       growPermissions = grow_param)._2
@@ -696,7 +701,10 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
 
     mshr.io.mem_grant.valid := false.B
     mshr.io.mem_grant.bits  := DontCare
-    when (io.mem_grant.bits.source === i.U) {
+    // Grants come back on either of this MSHR's ids (demand or prefetch range)
+    val grant_is_mine = io.mem_grant.bits.source === i.U ||
+      (if (enablePrefetching) io.mem_grant.bits.source === (BoomDCacheSourceIds.pfBase(cfg.nMSHRs) + i).U else false.B)
+    when (grant_is_mine) {
       mshr.io.mem_grant <> io.mem_grant
     }
 
@@ -732,7 +740,7 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
   var mmio_rdy = false.B
 
   val mmios = (0 until nIOMSHRs) map { i =>
-    val id = cfg.nMSHRs + 1 + i // +1 for wb unit
+    val id = BoomDCacheSourceIds.mmioBase(cfg.nMSHRs, enablePrefetching) + i // after wb unit and prefetch ids
     val mshr = Module(new BoomIOMSHR(id))
 
     mmio_alloc_arb.io.in(i).valid := mshr.io.req.ready

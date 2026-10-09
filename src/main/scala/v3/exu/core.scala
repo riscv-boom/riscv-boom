@@ -1352,10 +1352,11 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       tma_ctr_icache_stall,             // 106: icache_stall (cycles frontend stalled on I-cache miss)
       tma_ctr_itlb_stall,              // 107: itlb_stall (cycles frontend stalled on ITLB miss)
       tma_ctr_branch_mispredict_recovery // 108: branch_mispredict_recovery (mispredict-to-first-fetch cycles)
-    ) ++ Seq(
-      // L2 extra counter (appended to avoid shifting existing counter indices)
-      0.U(xLen.W)                        // 109: l2_demand_miss_pending (overridden in tile.scala; cycles with demand Acquire outstanding below L2)
-    )
+    ) ++ Seq.fill(BoomPerfCounterConsts.L2_EXTRA_NUM_COUNTERS)(0.U(xLen.W))
+      // L2 extra counters (appended to avoid shifting existing counter indices; overridden in tile.scala):
+      // 109: l2_demand_miss_pending (cycles with demand Acquire outstanding below L2)
+      // 110-119: l2_pf_used_{acquire,get,l1pf,waited}, l2_pf_evicted_unused, l2_l1pf_miss,
+      //          l2_demand_queued_behind_pf_{same,other}_line, l2_pf_redundant_{dup,l1held}
     )
   } // end enableTMACounters
 

@@ -2,7 +2,7 @@ import "DPI-C" function void tma_counter_store(input int tile_id, input int idx,
 import "DPI-C" function void tma_counter_dump_final(input int tile_id);
 
 module SimTMACounterDump #(
-    parameter NUM_COUNTERS = 110,
+    parameter NUM_COUNTERS = 120,
     parameter TILE_ID = 0
 ) (
     input        clock,
@@ -123,12 +123,22 @@ module SimTMACounterDump #(
     input [63:0] counters_106,
     input [63:0] counters_107,
     input [63:0] counters_108,
-    // L2 extra counter
-    input [63:0] counters_109
+    // L2 extra counters (109-119)
+    input [63:0] counters_109,
+    input [63:0] counters_110,
+    input [63:0] counters_111,
+    input [63:0] counters_112,
+    input [63:0] counters_113,
+    input [63:0] counters_114,
+    input [63:0] counters_115,
+    input [63:0] counters_116,
+    input [63:0] counters_117,
+    input [63:0] counters_118,
+    input [63:0] counters_119
 );
 
     reg enabled;
-    wire [63:0] ctr_array [0:109];
+    wire [63:0] ctr_array [0:119];
 
     assign ctr_array[0]  = counters_0;
     assign ctr_array[1]  = counters_1;
@@ -246,8 +256,18 @@ module SimTMACounterDump #(
     assign ctr_array[106] = counters_106;
     assign ctr_array[107] = counters_107;
     assign ctr_array[108] = counters_108;
-    // L2 extra counter
+    // L2 extra counters
     assign ctr_array[109] = counters_109;
+    assign ctr_array[110] = counters_110;
+    assign ctr_array[111] = counters_111;
+    assign ctr_array[112] = counters_112;
+    assign ctr_array[113] = counters_113;
+    assign ctr_array[114] = counters_114;
+    assign ctr_array[115] = counters_115;
+    assign ctr_array[116] = counters_116;
+    assign ctr_array[117] = counters_117;
+    assign ctr_array[118] = counters_118;
+    assign ctr_array[119] = counters_119;
 
     initial begin
         enabled = $test$plusargs("dump-tma-counters");

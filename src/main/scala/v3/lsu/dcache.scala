@@ -374,6 +374,22 @@ class BoomBankedDataArray(implicit p: Parameters) extends AbstractBoomDataArray 
 }
 
 /**
+ * TileLink source ids of the non-blocking DCache:
+ *   [0, nMSHRs)              MSHR i, demand refill
+ *   nMSHRs                   writeback unit (Release / ProbeAck)
+ *   [nMSHRs+1, 2*nMSHRs+1)   MSHR i, L1D-prefetcher refill (only with enablePrefetching)
+ *   then nMMIOs              IO MSHRs
+ * The prefetch range lets the L2 tell prefetcher refills from demand misses
+ * without extra wires; it finds the range through the "{l1pf-ids:lo-hi}" tag
+ * on the client name (offsets relative to the client's first id).
+ */
+object BoomDCacheSourceIds {
+  def pfBase(nMSHRs: Int): Int = nMSHRs + 1
+  def nPf(nMSHRs: Int, enablePrefetching: Boolean): Int = if (enablePrefetching) nMSHRs else 0
+  def mmioBase(nMSHRs: Int, enablePrefetching: Boolean): Int = pfBase(nMSHRs) + nPf(nMSHRs, enablePrefetching)
+}
+
+/**
  * Top level class wrapping a non-blocking dcache.
  *
  * @param hartid hardware thread for the cache
@@ -382,15 +398,23 @@ class BoomNonBlockingDCache(staticIdForMetadataUseOnly: Int)(implicit p: Paramet
 {
   private val tileParams = p(TileKey)
   protected val cfg = tileParams.dcache.get
+  private val enablePrefetching = tileParams.core match {
+    case c: BoomCoreParams => c.enablePrefetching
+    case _ => false
+  }
+  private val pfBase = BoomDCacheSourceIds.pfBase(cfg.nMSHRs)
+  private val nPf = BoomDCacheSourceIds.nPf(cfg.nMSHRs, enablePrefetching)
+  private val mmioBase = BoomDCacheSourceIds.mmioBase(cfg.nMSHRs, enablePrefetching)
 
   protected def cacheClientParameters = cfg.scratch.map(x => Seq()).getOrElse(Seq(TLMasterParameters.v1(
-    name          = s"Core ${staticIdForMetadataUseOnly} DCache",
-    sourceId      = IdRange(0, 1 max (cfg.nMSHRs + 1)),
+    name          = s"Core ${staticIdForMetadataUseOnly} DCache" +
+                    (if (nPf > 0) s" {l1pf-ids:${pfBase}-${pfBase + nPf}}" else ""),
+    sourceId      = IdRange(0, 1 max (pfBase + nPf)),
     supportsProbe = TransferSizes(cfg.blockBytes, cfg.blockBytes))))
 
   protected def mmioClientParameters = Seq(TLMasterParameters.v1(
     name          = s"Core ${staticIdForMetadataUseOnly} DCache MMIO",
-    sourceId      = IdRange(cfg.nMSHRs + 1, cfg.nMSHRs + 1 + cfg.nMMIOs),
+    sourceId      = IdRange(mmioBase, mmioBase + cfg.nMMIOs),
     requestFifo   = true))
 
   val node = TLClientNode(Seq(TLMasterPortParameters.v1(

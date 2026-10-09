@@ -2,7 +2,7 @@
 #include <cstdint>
 
 #define MAX_TILES 8
-#define NUM_COUNTERS 110
+#define NUM_COUNTERS 120
 
 static uint64_t last_counters[MAX_TILES][NUM_COUNTERS];
 
@@ -37,11 +37,11 @@ static const char* counter_names[NUM_COUNTERS] = {
     // L2 cache counters (75-91)
     "l2_pf_hint_req_accepted", "l2_pf_hint_req_blocked",
     "l2_pf_alloc_dir_miss", "l2_pf_alloc_dir_hit",
-    "l2_demand_alloc_dir_miss", "l2_demand_hit_prefetched",
-    "l2_demand_hit_pf_brought", "l2_demand_queued_behind_pf",
+    "l2_demand_alloc_dir_miss", "l2_pf_filled",
+    "l2_demand_miss", "l2_demand_queued_behind_pf",
     "l2_demand_hit_regular",
     "l2_secondary_misses", "l2_evict_dirty", "l2_evict_clean",
-    "l2_evict_prefetched",
+    "l2_pf_evicted_then_demanded",
     "l2_mshr_occ_sum", "l2_mshr_full",
     "l2_set_conflict_stall", "l2_bank_conflict",
     // OOO engine counters (92-98)
@@ -54,8 +54,12 @@ static const char* counter_names[NUM_COUNTERS] = {
     "l1d_miss_pending", "divider_active",
     "no_issue", "issued_c1", "issued_c2", "issued_c3",
     "icache_stall", "itlb_stall", "branch_mispredict_recovery",
-    // L2 extra counter (109)
-    "l2_demand_miss_pending"
+    // L2 extra counters (109-119)
+    "l2_demand_miss_pending",
+    "l2_pf_used_acquire", "l2_pf_used_get", "l2_pf_used_l1pf", "l2_pf_used_waited",
+    "l2_pf_evicted_unused",
+    "l2_l1pf_miss", "l2_demand_queued_behind_pf_same_line", "l2_demand_queued_behind_pf_other_line",
+    "l2_pf_redundant_dup", "l2_pf_redundant_l1held"
 };
 
 extern "C" void tma_counter_store(int tile_id, int idx, uint64_t value) {
