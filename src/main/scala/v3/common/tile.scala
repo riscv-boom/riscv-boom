@@ -187,7 +187,7 @@ class BoomTile private(
 
   // BundleBridge sink for L2 performance counters (wired from subsystem via diplomacy)
   val l2PerfCounterSinkNode: Option[BundleBridgeSink[Vec[UInt]]] = if (boomParams.core.enableTMACounters) {
-    Some(BundleBridgeSink[Vec[UInt]](Some(() => Vec(BoomPerfCounterConsts.L2_NUM_COUNTERS, UInt(64.W))))) // sized to L2_NUM_COUNTERS (28)
+    Some(BundleBridgeSink[Vec[UInt]](Some(() => Vec(BoomPerfCounterConsts.L2_NUM_COUNTERS, UInt(64.W))))) // sized to L2_NUM_COUNTERS (22)
   } else None
 }
 
@@ -311,10 +311,10 @@ class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer){
         for (i <- 0 until BoomPerfCounterConsts.L2_INLINE_NUM_COUNTERS) {
           dev.module.io.counters(BoomPerfCounterConsts.CORE_NUM_COUNTERS + BoomPerfCounterConsts.MEM_ORDER_NUM_COUNTERS + BoomPerfCounterConsts.DATA_DEP_NUM_COUNTERS + i) := l2ctrs(i)
         }
-        // L2 extra counters (l2_demand_miss_pending, prefetch-use): appended at end (indices 109-119)
-        // to avoid shifting existing indices
+        // L2 extra counters (L2 vector entries 17-21): appended after the L3 TMA block
+        // (indices 109-113) to avoid shifting existing indices
         for (j <- 0 until BoomPerfCounterConsts.L2_EXTRA_NUM_COUNTERS) {
-          dev.module.io.counters(BoomPerfCounterConsts.NUM_COUNTERS - BoomPerfCounterConsts.L2_EXTRA_NUM_COUNTERS + j) :=
+          dev.module.io.counters(BoomPerfCounterConsts.L2_EXTRA_BASE + j) :=
             l2ctrs(BoomPerfCounterConsts.L2_INLINE_NUM_COUNTERS + j)
         }
       }
@@ -335,9 +335,9 @@ class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer){
         for (i <- 0 until BoomPerfCounterConsts.L2_INLINE_NUM_COUNTERS) {
           dump.io.counters(BoomPerfCounterConsts.CORE_NUM_COUNTERS + BoomPerfCounterConsts.MEM_ORDER_NUM_COUNTERS + BoomPerfCounterConsts.DATA_DEP_NUM_COUNTERS + i) := l2ctrs(i)
         }
-        // L2 extra counters: appended at end (indices 109-119)
+        // L2 extra counters: appended after the L3 TMA block (indices 109-113)
         for (j <- 0 until BoomPerfCounterConsts.L2_EXTRA_NUM_COUNTERS) {
-          dump.io.counters(BoomPerfCounterConsts.NUM_COUNTERS - BoomPerfCounterConsts.L2_EXTRA_NUM_COUNTERS + j) :=
+          dump.io.counters(BoomPerfCounterConsts.L2_EXTRA_BASE + j) :=
             l2ctrs(BoomPerfCounterConsts.L2_INLINE_NUM_COUNTERS + j)
         }
       }

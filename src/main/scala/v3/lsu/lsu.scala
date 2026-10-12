@@ -102,6 +102,9 @@ class LSUDMemIO(implicit p: Parameters, edge: TLEdgeOut) extends BoomBundle()(p)
   val perf = Input(new Bundle {
     val acquire = Bool()
     val release = Bool()
+    val acquireLoad  = Bool() // demand Acquire for read permission (NtoB)
+    val acquireStore = Bool() // demand Acquire for write permission (NtoT/BtoT)
+    val accesses     = UInt(4.W) // LSU requests resolved this cycle (hit or accepted miss; not nacked)
   })
 
   val refill_in_flight = Input(Bool())
@@ -153,6 +156,9 @@ class LSUCoreIO(implicit p: Parameters) extends BoomBundle()(p)
   val perf        = Output(new Bundle {
     val acquire = Bool()
     val release = Bool()
+    val acquireLoad  = Bool()
+    val acquireStore = Bool()
+    val dcacheAccesses = UInt(4.W)
     val tlbMiss = Bool()
     val stldForwardStall = UInt(xLen.W)
     val stldForwardSuccess = UInt(xLen.W)
@@ -261,6 +267,9 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   io.core.perf.tlbMiss := io.ptw.req.fire
   io.core.perf.acquire := io.dmem.perf.acquire
   io.core.perf.release := io.dmem.perf.release
+  io.core.perf.acquireLoad  := io.dmem.perf.acquireLoad
+  io.core.perf.acquireStore := io.dmem.perf.acquireStore
+  io.core.perf.dcacheAccesses := io.dmem.perf.accesses
   io.core.refill_in_flight := io.dmem.refill_in_flight
   val perfStldForwardStall = WireDefault(0.U(xLen.W))
   val perfStldForwardSuccess = WireDefault(0.U(xLen.W))

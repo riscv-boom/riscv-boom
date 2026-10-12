@@ -89,24 +89,24 @@ import midas.targetutils.SynthesizePrintf
 //   0x248: issued_with_poison
 //   0x250: ldspec_squash_grants
 //   0x258: spec_ld_wakeup_events
-// --- L2 Cache Counters (from InclusiveCache) ---
+// --- L2 Cache Counters (from InclusiveCache, L2 vector entries 0-16) ---
 //   0x260: l2_pf_hint_req_accepted
-//   0x268: l2_pf_hint_req_blocked_cycles
-//   0x270: l2_pf_hint_alloc_dir_miss
-//   0x278: l2_pf_hint_alloc_dir_hit
-//   0x280: l2_demand_alloc_dir_miss
-//   0x288: l2_pf_filled (slot formerly l2_demand_alloc_dir_hit_on_prefetched)
-//   0x290: l2_demand_miss (slot formerly l2_demand_alloc_dir_hit_on_pf_brought)
-//   0x298: l2_demand_queued_behind_prefetch
-//   0x2A0: l2_demand_alloc_dir_hit_regular
-//   0x2A8: l2_secondary_misses
-//   0x2B0: l2_evictions_dirty
-//   0x2B8: l2_evictions_clean
-//   0x2C0: l2_pf_evicted_then_demanded (slot formerly l2_evictions_prefetched)
-//   0x2C8: l2_mshr_occupancy_sum
-//   0x2D0: l2_mshr_full_cycles
-//   0x2D8: l2_set_conflict_stall_cycles
-//   0x2E0: l2_bank_conflict_cycles
+//   0x268: l2_pf_filled
+//   0x270: l2_misses
+//   0x278: total_l2_accesses
+//   0x280: l2_evict_dirty
+//   0x288: l2_evict_clean
+//   0x290: l2_pf_evicted_then_demanded
+//   0x298: l2_mshr_occ_sum
+//   0x2A0: l2_mshr_full
+//   0x2A8: l2_set_conflict_stall
+//   0x2B0: l2_bank_conflict
+//   0x2B8: l2_demand_miss_pending
+//   0x2C0: l2_pf_used_acquire
+//   0x2C8: l2_pf_used_get
+//   0x2D0: l2_pf_used_l1pf
+//   0x2D8: l2_pf_used_waited
+//   0x2E0: l2_pf_evicted_unused
 // --- OOO Engine Counters ---
 //   0x2E8: int_preg_stall_cycles
 //   0x2F0: fp_preg_stall_cycles
@@ -127,8 +127,8 @@ import midas.targetutils.SynthesizePrintf
 //   0x358: icache_stall
 //   0x360: itlb_stall
 //   0x368: branch_mispredict_recovery
-// --- L2 Extra Counter (appended to avoid shifting existing indices) ---
-//   0x370: l2_demand_miss_pending (cycles with any demand Acquire outstanding below L2)
+// --- L2 extra counters (L2 vector entries 17-21; global indices 109-113) ---
+//   0x370: l2_l1pf_miss
 // --- Another control ---
 //   0x378: control2 (W: bit 0 = snapshot2, bit 1 = release snapshot2, R: 0)
 //   0x380: read_select (W: 0 = read default, 1 = read snapshot, 2 = read snapshot2, 3 = read live, R: 0)
@@ -137,31 +137,31 @@ import midas.targetutils.SynthesizePrintf
 //          3 = if 1 then periodic printf else exact match). Reset value: control32OnStartup.
 //   0x390: trigger (64-bit R/W; write with +init_write=<addr>:<value>:8). Reset value: triggerOnStartup.
 //   Reset values come from WithBoomTMAPrintfTrigger.
-// --- L2 prefetch-use counters (InclusiveCache PrefetchUseTracker; global indices 110-119) ---
 //   Counters past index 109 resume after the control registers, so nothing above moves.
-//   0x398: l2_pf_used_acquire   (prefetched lines first used by a core Acquire, i.e. L1D demand)
-//   0x3A0: l2_pf_used_get       (prefetched lines first used by a Get, i.e. L1I)
-//   0x3A8: l2_pf_used_l1pf      (prefetched lines first pulled up by the L1D prefetcher)
-//   0x3B0: l2_pf_used_waited    (prefetched lines first used by a demand that waited on the in-flight prefetch)
-//   0x3B8: l2_pf_evicted_unused (prefetched lines evicted before any use)
-//   0x3C0: l2_l1pf_miss                          (L1D-prefetcher Acquires that miss in the L2)
-//   0x3C8: l2_demand_queued_behind_pf_same_line  (demand queued behind a prefetch of the same line)
-//   0x3D0: l2_demand_queued_behind_pf_other_line (demand queued behind a prefetch of another line in the set)
-//   0x3D8: l2_pf_redundant_dup                   (Hint hit on a line an earlier prefetch brought, still unused)
-//   0x3E0: l2_pf_redundant_l1held                (Hint hit on a line an L1 holds)
+//   0x398: l2_demand_miss_read_data
+//   0x3A0: l2_demand_miss_read_instruct
+//   0x3A8: l2_demand_miss_write
+//   0x3B0: l2_demand_miss_upgrade
+// --- Core extra counters (global indices 114-116) ---
+//   0x3B8: dcache_load_miss
+//   0x3C0: dcache_store_miss
+//   0x3C8: total_l1_d_accesses
 
 object BoomPerfCounterConsts {
   val CORE_NUM_COUNTERS = 60
-  val L2_NUM_COUNTERS = 28 // Total L2 counters from InclusiveCache (must match InclusiveCacheParameters.L2_NUM_COUNTERS)
+  val L2_NUM_COUNTERS = 22 // Total L2 counters from InclusiveCache (must match InclusiveCacheParameters.L2_NUM_COUNTERS)
   val L2_INLINE_NUM_COUNTERS = 17 // L2 counters placed in the inline block (global indices 75-91)
-  val L2_EXTRA_NUM_COUNTERS = L2_NUM_COUNTERS - L2_INLINE_NUM_COUNTERS // appended at the end (global indices 109-119)
+  val L2_EXTRA_NUM_COUNTERS = L2_NUM_COUNTERS - L2_INLINE_NUM_COUNTERS // appended after the L3 TMA block (global indices 109-113)
+  val CORE_EXTRA_NUM_COUNTERS = 3 // core counters added after the L2 extras (global indices 114-116)
   val MEM_ORDER_NUM_COUNTERS = 8
   val DATA_DEP_NUM_COUNTERS = 7
   val OOO_ENGINE_NUM_COUNTERS = 7
   val FETCH_DECODE_NUM_COUNTERS = 1
   val L3_TMA_NUM_COUNTERS = 9
-  // Global layout: Core(60) + MemOrder(8) + DataDep(7) + L2Inline(17) + OOO(7) + FetchDecode(1) + L3TMA(9) + L2Extra(11) = 120
-  val NUM_COUNTERS = CORE_NUM_COUNTERS + MEM_ORDER_NUM_COUNTERS + DATA_DEP_NUM_COUNTERS + L2_INLINE_NUM_COUNTERS + OOO_ENGINE_NUM_COUNTERS + FETCH_DECODE_NUM_COUNTERS + L3_TMA_NUM_COUNTERS + L2_EXTRA_NUM_COUNTERS // 120
+  // Global layout: Core(60) + MemOrder(8) + DataDep(7) + L2Inline(17) + OOO(7) + FetchDecode(1) + L3TMA(9) + L2Extra(5) + CoreExtra(3) = 117
+  val L2_EXTRA_BASE = CORE_NUM_COUNTERS + MEM_ORDER_NUM_COUNTERS + DATA_DEP_NUM_COUNTERS + L2_INLINE_NUM_COUNTERS + OOO_ENGINE_NUM_COUNTERS + FETCH_DECODE_NUM_COUNTERS + L3_TMA_NUM_COUNTERS // 109
+  val CORE_EXTRA_BASE = L2_EXTRA_BASE + L2_EXTRA_NUM_COUNTERS // 114
+  val NUM_COUNTERS = CORE_EXTRA_BASE + CORE_EXTRA_NUM_COUNTERS // 117
   // Counters [0, CONTIGUOUS_NUM_COUNTERS) sit at 0x008 + 8*i (up to 0x370); the rest
   // resume at HIGH_COUNTERS_BASE, after the control registers at 0x378-0x390.
   val CONTIGUOUS_NUM_COUNTERS = 110
@@ -265,11 +265,10 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
         "iq_dispatched_ready", "iq_dispatched_not_ready",
         "issued_with_poison", "ldspec_squash_grants", "spec_ld_wakeup_events",
         // L2 cache counters
-        "l2_pf_hint_req_accepted", "l2_pf_hint_req_blocked", "l2_pf_alloc_dir_miss", "l2_pf_alloc_dir_hit",
-        "l2_demand_alloc_dir_miss", "l2_pf_filled", "l2_demand_miss",
-        "l2_demand_queued_behind_pf", "l2_demand_hit_regular",
-        "l2_secondary_misses", "l2_evict_dirty", "l2_evict_clean", "l2_pf_evicted_then_demanded",
-        "l2_mshr_occ_sum", "l2_mshr_full", "l2_set_conflict_stall", "l2_bank_conflict",
+        "l2_pf_hint_req_accepted", "l2_pf_filled", "l2_misses", "total_l2_accesses", "l2_evict_dirty",
+        "l2_evict_clean", "l2_pf_evicted_then_demanded", "l2_mshr_occ_sum", "l2_mshr_full",
+        "l2_set_conflict_stall", "l2_bank_conflict", "l2_demand_miss_pending", "l2_pf_used_acquire",
+        "l2_pf_used_get", "l2_pf_used_l1pf", "l2_pf_used_waited", "l2_pf_evicted_unused",
         // OOO engine counters
         "int_preg_stall_cycles", "fp_preg_stall_cycles",
         "retire_width_0_cycles", "retire_width_1_cycles", "retire_width_2_cycles",
@@ -281,11 +280,10 @@ class BoomPerfCounterDevice(params: BoomPerfCounterParams, beatBytes: Int)(impli
         "no_issue", "issued_c1", "issued_c2", "issued_c3",
         "icache_stall", "itlb_stall", "branch_mispredict_recovery",
         // L2 extra counters
-        "l2_demand_miss_pending",
-        "l2_pf_used_acquire", "l2_pf_used_get", "l2_pf_used_l1pf", "l2_pf_used_waited",
-        "l2_pf_evicted_unused",
-        "l2_l1pf_miss", "l2_demand_queued_behind_pf_same_line", "l2_demand_queued_behind_pf_other_line",
-        "l2_pf_redundant_dup", "l2_pf_redundant_l1held")
+        "l2_l1pf_miss", "l2_demand_miss_read_data", "l2_demand_miss_read_instruct", "l2_demand_miss_write",
+        "l2_demand_miss_upgrade",
+        // Core extra counters
+        "dcache_load_miss", "dcache_store_miss", "total_l1_d_accesses")
       require(names.size == BoomPerfCounterConsts.NUM_COUNTERS)
       SynthesizePrintf(printf("===== TMA PERFORMANCE COUNTERS =====\n"))
       for (i <- 0 until BoomPerfCounterConsts.NUM_COUNTERS) {

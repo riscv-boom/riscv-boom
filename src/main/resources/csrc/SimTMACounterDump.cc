@@ -2,7 +2,7 @@
 #include <cstdint>
 
 #define MAX_TILES 8
-#define NUM_COUNTERS 120
+#define NUM_COUNTERS 117
 
 static uint64_t last_counters[MAX_TILES][NUM_COUNTERS];
 
@@ -35,15 +35,10 @@ static const char* counter_names[NUM_COUNTERS] = {
     "iq_dispatched_ready", "iq_dispatched_not_ready",
     "issued_with_poison", "ldspec_squash_grants", "spec_ld_wakeup_events",
     // L2 cache counters (75-91)
-    "l2_pf_hint_req_accepted", "l2_pf_hint_req_blocked",
-    "l2_pf_alloc_dir_miss", "l2_pf_alloc_dir_hit",
-    "l2_demand_alloc_dir_miss", "l2_pf_filled",
-    "l2_demand_miss", "l2_demand_queued_behind_pf",
-    "l2_demand_hit_regular",
-    "l2_secondary_misses", "l2_evict_dirty", "l2_evict_clean",
-    "l2_pf_evicted_then_demanded",
-    "l2_mshr_occ_sum", "l2_mshr_full",
-    "l2_set_conflict_stall", "l2_bank_conflict",
+    "l2_pf_hint_req_accepted", "l2_pf_filled", "l2_misses", "total_l2_accesses", "l2_evict_dirty",
+    "l2_evict_clean", "l2_pf_evicted_then_demanded", "l2_mshr_occ_sum", "l2_mshr_full",
+    "l2_set_conflict_stall", "l2_bank_conflict", "l2_demand_miss_pending", "l2_pf_used_acquire",
+    "l2_pf_used_get", "l2_pf_used_l1pf", "l2_pf_used_waited", "l2_pf_evicted_unused",
     // OOO engine counters (92-98)
     "int_preg_stall_cycles", "fp_preg_stall_cycles",
     "retire_width_0_cycles", "retire_width_1_cycles", "retire_width_2_cycles",
@@ -54,12 +49,11 @@ static const char* counter_names[NUM_COUNTERS] = {
     "l1d_miss_pending", "divider_active",
     "no_issue", "issued_c1", "issued_c2", "issued_c3",
     "icache_stall", "itlb_stall", "branch_mispredict_recovery",
-    // L2 extra counters (109-119)
-    "l2_demand_miss_pending",
-    "l2_pf_used_acquire", "l2_pf_used_get", "l2_pf_used_l1pf", "l2_pf_used_waited",
-    "l2_pf_evicted_unused",
-    "l2_l1pf_miss", "l2_demand_queued_behind_pf_same_line", "l2_demand_queued_behind_pf_other_line",
-    "l2_pf_redundant_dup", "l2_pf_redundant_l1held"
+    // L2 extra counters (109-113)
+    "l2_l1pf_miss", "l2_demand_miss_read_data", "l2_demand_miss_read_instruct", "l2_demand_miss_write",
+    "l2_demand_miss_upgrade",
+    // Core extra counters (114-116)
+    "dcache_load_miss", "dcache_store_miss", "total_l1_d_accesses"
 };
 
 extern "C" void tma_counter_store(int tile_id, int idx, uint64_t value) {

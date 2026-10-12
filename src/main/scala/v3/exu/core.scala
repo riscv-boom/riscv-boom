@@ -948,6 +948,17 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     tma_ctr_dtlb_miss   := tma_ctr_dtlb_miss   + io.lsu.perf.tlbMiss
     tma_ctr_l2tlb_miss  := tma_ctr_l2tlb_miss  + io.ptw.perf.l2miss
 
+    // L1D demand line misses by permission requested, and L1D accesses (core extra counters 114-116)
+    val tma_ctr_dcache_load_miss  = RegInit(0.U(xLen.W))
+    val tma_ctr_dcache_store_miss = RegInit(0.U(xLen.W))
+    tma_ctr_dcache_load_miss  := tma_ctr_dcache_load_miss  + io.lsu.perf.acquireLoad
+    tma_ctr_dcache_store_miss := tma_ctr_dcache_store_miss + io.lsu.perf.acquireStore
+    val tma_ctr_dcache_accesses   = RegInit(0.U(xLen.W))
+    tma_ctr_dcache_accesses   := tma_ctr_dcache_accesses   + io.lsu.perf.dcacheAccesses
+    dontTouch(tma_ctr_dcache_load_miss)
+    dontTouch(tma_ctr_dcache_store_miss)
+    dontTouch(tma_ctr_dcache_accesses)
+
     dontTouch(tma_ctr_icache_miss)
     dontTouch(tma_ctr_icache_lookups)
     dontTouch(tma_ctr_dcache_miss)
@@ -1354,9 +1365,13 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       tma_ctr_branch_mispredict_recovery // 108: branch_mispredict_recovery (mispredict-to-first-fetch cycles)
     ) ++ Seq.fill(BoomPerfCounterConsts.L2_EXTRA_NUM_COUNTERS)(0.U(xLen.W))
       // L2 extra counters (appended to avoid shifting existing counter indices; overridden in tile.scala):
-      // 109: l2_demand_miss_pending (cycles with demand Acquire outstanding below L2)
-      // 110-119: l2_pf_used_{acquire,get,l1pf,waited}, l2_pf_evicted_unused, l2_l1pf_miss,
-      //          l2_demand_queued_behind_pf_{same,other}_line, l2_pf_redundant_{dup,l1held}
+      // 109-113: l2_l1pf_miss, l2_demand_miss_{read_data,read_instruct,write,upgrade}
+    ++ Seq(
+      // Core extra counters (114-116)
+      tma_ctr_dcache_load_miss,         // 114: dcache_load_miss
+      tma_ctr_dcache_store_miss,        // 115: dcache_store_miss
+      tma_ctr_dcache_accesses           // 116: total_l1_d_accesses
+    )
     )
   } // end enableTMACounters
 

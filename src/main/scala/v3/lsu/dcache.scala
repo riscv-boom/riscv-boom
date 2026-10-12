@@ -844,6 +844,19 @@ class BoomNonBlockingDCacheModule(outer: BoomNonBlockingDCache) extends LazyModu
 
   io.lsu.perf.release := edge.done(tl_out.c)
   io.lsu.perf.acquire := edge.done(tl_out.a)
+  // Demand line misses, split by the permission requested. MSHR refills use
+  // source ids [0, nMSHRs); the L1D prefetcher's own refills (pfBase...) and
+  // MMIO accesses (mmioBase...) are excluded. A prefetch refill that a demand
+  // merged into before it was sent uses the MSHR's demand id and counts here.
+  val perf_demand_acquire = tl_out.a.fire && tl_out.a.bits.opcode === TLMessages.AcquireBlock &&
+    tl_out.a.bits.source < cfg.nMSHRs.U
+  io.lsu.perf.acquireLoad  := perf_demand_acquire && tl_out.a.bits.param === TLPermissions.NtoB
+  io.lsu.perf.acquireStore := perf_demand_acquire && tl_out.a.bits.param =/= TLPermissions.NtoB
+  // L1D accesses: LSU requests resolved in s2 (a hit, or a miss the MSHRs
+  // accepted). Nacked requests are excluded, since they replay and would be
+  // counted again; L1D-prefetcher, replay, probe and writeback traffic is not
+  // an LSU request. The miss-rate denominator, like icache_lookups.
+  io.lsu.perf.accesses := PopCount(widthMap(w => s2_valid(w) && s2_type === t_lsu && !s2_nack(w)))
   io.lsu.refill_in_flight := mshrs.io.refill_in_flight
 
   // load data gen
