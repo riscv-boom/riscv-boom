@@ -779,6 +779,14 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
       req.fire, cacheable, idx_match(req_idx), req.bits.tag_match)
     registry.register("lsu.dcache_line_misses", line_miss, unit = "requests",
       description = "Accepted cacheable line-miss MSHR allocations including prefetches/speculation; excludes merges, permission upgrades and MMIO")
+    // The same allocations split by the missing request's command: read-only
+    // commands (loads, LR) and commands that write (stores, SC, AMOs). Prefetches
+    // are in neither, so the two sum to lsu.dcache_line_misses without prefetches.
+    val cmd = req.bits.uop.mem_cmd
+    registry.register("lsu.dcache_load_line_misses", line_miss && isRead(cmd) && !isWrite(cmd), unit = "requests",
+      description = "lsu.dcache_line_misses whose request only reads (loads, LR), including speculative loads")
+    registry.register("lsu.dcache_store_line_misses", line_miss && isWrite(cmd), unit = "requests",
+      description = "lsu.dcache_line_misses whose request writes (stores, SC, AMOs)")
   }
   io.refill         <> refill_arb.io.out
 

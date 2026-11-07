@@ -817,6 +817,20 @@ class BoomNonBlockingDCacheModule(outer: BoomNonBlockingDCache) extends LazyModu
   wbArb.io.in(0)       <> prober.io.wb_req
   wbArb.io.in(1)       <> mshrs.io.wb_req
   wb.io.req            <> wbArb.io.out
+  if (usingPMU) {
+    val registry = p(pmu.PMUScopeKey).get
+    // Each LSU request resolves once in stage 2 without a nack (a nacked request
+    // is retried by the LSU); replays, writebacks, probes and prefetches are not LSU requests.
+    val access = widthMap(w => s2_valid(w) && s2_type === t_lsu && !s2_nack(w))
+    registry.register("lsu.dcache_accesses", PopCount(access), unit = "requests",
+      description = "LSU data-cache requests resolved without a nack: hits and misses accepted by an MSHR, including speculative accesses and page-table walks")
+    // Dirty lines leaving the cache, split by cause: evictions on refill (L1 capacity)
+    // and probes from the outer cache (for example, an inclusive L2 evicting the line).
+    registry.register("lsu.dcache_writebacks", wbArb.io.in(1).fire, unit = "lines",
+      description = "Dirty lines written back when a refill evicts them (voluntary ReleaseData)")
+    registry.register("lsu.dcache_probe_writebacks", wbArb.io.in(0).fire, unit = "lines",
+      description = "Dirty lines written back in response to a probe from the outer cache (ProbeAckData)")
+  }
   wb.io.data_resp       := s2_data_muxed(0)
   mshrs.io.wb_resp      := wb.io.resp
   wb.io.mem_grant       := tl_out.d.fire && tl_out.d.bits.source === cfg.nMSHRs.U
