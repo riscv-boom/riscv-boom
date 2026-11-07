@@ -750,6 +750,8 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       (0 until coreWidth).map(w => rob_draining || wait_for_empty_pipeline(w) || wait_for_rocc(w) || dis_prior_slot_unique(w)),
       dis_rocc_alloc_stall, redirect, control_stall, empty_capacity)
 
+    registry.register("csr.stall_cycles", csr.io.csr_stall, unit = "cycles",
+      description = "Commit stalled by the CSR file: WFI until an interrupt is pending, or after CEASE; mcycle does not advance")
     registry.register("branch.mispredict_redirects", pmu_branch_redirect.get, unit = "redirects",
       description = "Selected branch recovery redirects, excluding higher-priority ROB flushes")
     registry.register("pipeline.dispatched_uops", events.dispatched, unit = "uops",
