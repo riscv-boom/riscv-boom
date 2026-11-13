@@ -6,6 +6,7 @@ import chisel3.util._
 /** Combinational observations only: these signals never control the pipeline. */
 class PMUDispatchEvents(width: Int) extends Bundle {
   val dispatched = UInt(log2Ceil(width + 1).W)
+  val frontend_bubble_slots = UInt(log2Ceil(width + 1).W)
   val frontend_starved = Bool()
   val backend_blocked = Bool()
   val redirect_blocked = Bool()
@@ -37,6 +38,13 @@ object PMUEventLogic {
       active && first_waiting.zip(reasons).map { case (v, r) => v && r }.reduce(_ || _)
     val events = Wire(new PMUDispatchEvents(width))
     events.dispatched := PopCount(fires)
+    // Dispatch slots the front end left empty while nothing stalled dispatch: no valid uop is waiting
+    // and, when no uop is valid at all, the back end had capacity (as for frontend_starved). A cycle
+    // counted by frontend_starved therefore adds all `width` slots.
+    val any_valid = VecInit(valids).asUInt.orR
+    val any_waiting = VecInit(waiting).asUInt.orR
+    events.frontend_bubble_slots := Mux(active && !any_waiting && (any_valid || empty_capacity),
+      width.U - PopCount(valids), 0.U)
     events.frontend_starved := active && !VecInit(valids).asUInt.orR && empty_capacity
     events.redirect_blocked := redirect && !control_stall
     events.rob_blocked := blocked(rob_blocked)

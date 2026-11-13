@@ -399,6 +399,8 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   // Observe the selected redirect arm, including priority over branch recovery.
   val pmu_branch_redirect = if (usingPMU) Some(WireInit(false.B)) else None
+  val pmu_direction_redirect = if (usingPMU) Some(WireInit(false.B)) else None
+  val pmu_jalr_redirect = if (usingPMU) Some(WireInit(false.B)) else None
 
   // TODO FIX THIS HACK
   // The below code works because of two quirks with the flush mechanism
@@ -433,7 +435,11 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     }
     io.ifu.redirect_ftq_idx := RegNext(rob.io.flush.bits.ftq_idx)
   } .elsewhen (brupdate.b2.mispredict && !RegNext(rob.io.flush.valid)) {
-    if (usingPMU) { pmu_branch_redirect.get := true.B }
+    if (usingPMU) {
+      pmu_branch_redirect.get := true.B
+      pmu_direction_redirect.get := brupdate.b2.cfi_type === CFI_BR
+      pmu_jalr_redirect.get := brupdate.b2.cfi_type === CFI_JALR
+    }
     val block_pc = AlignPCToBoundary(io.ifu.get_pc(1).pc, icBlockBytes)
     val uop_maybe_pc = block_pc | brupdate.b2.uop.pc_lob
     val npc = uop_maybe_pc + Mux(brupdate.b2.uop.is_rvc || brupdate.b2.uop.edge_inst, 2.U, 4.U)
@@ -754,8 +760,14 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       description = "Commit stalled by the CSR file: WFI until an interrupt is pending, or after CEASE; mcycle does not advance")
     registry.register("branch.mispredict_redirects", pmu_branch_redirect.get, unit = "redirects",
       description = "Selected branch recovery redirects, excluding higher-priority ROB flushes")
+    registry.register("branch.direction_mispredict_redirects", pmu_direction_redirect.get, unit = "redirects",
+      description = "branch.mispredict_redirects of conditional branches (CFI_BR): wrong direction")
+    registry.register("branch.jalr_mispredict_redirects", pmu_jalr_redirect.get, unit = "redirects",
+      description = "branch.mispredict_redirects of indirect jumps (CFI_JALR): wrong target")
     registry.register("pipeline.dispatched_uops", events.dispatched, unit = "uops",
       description = "Uops accepted at dispatch, including speculative and predicated work")
+    registry.register("pipeline.frontend_bubble_slots", events.frontend_bubble_slots, unit = "slots",
+      description = "Empty dispatch slots while no valid uop waits and, if none is valid, the back end has capacity; excludes recovery and CSR/trace stalls; frontend_starved cycles add all slots")
     val cycleEvents = Seq(
       ("pipeline.frontend_starved_cycles", events.frontend_starved,
         "Empty dispatch with ROB, INT/FP register, all issue-queue, LDQ/STQ and branch-tag capacity; excludes recovery, CSR/trace and decode-exception blocking"),

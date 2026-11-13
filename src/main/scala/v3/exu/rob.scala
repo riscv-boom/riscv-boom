@@ -554,6 +554,10 @@ class Rob(
     val registry = p(PMUScopeKey).get
     registry.register("rob.instructions_retired", PopCount(io.commit.arch_valids), unit = "instructions",
       description = "Architecturally retired instructions on this cycle")
+    registry.register("rob.retired_uops", PopCount(io.commit.valids), unit = "uops",
+      description = "Committed uops on this cycle, including predicated-away uops")
+    registry.register("rob.flushes", io.flush.valid, unit = "flushes",
+      description = "ROB flushes: exceptions (including load-ordering failures) and flush-on-commit uops such as xRET, fence.i and serializing CSR writes; not branch mispredictions")
     val head_load_waiting = PMUEventLogic.headLoadWaiting(
       rob_head_vals.toSeq, pmu_head_busy.get.toSeq, rob_head_uses_ldq.toSeq,
       pmu_head_exception.get.toSeq, pmu_commit_enabled.get)
