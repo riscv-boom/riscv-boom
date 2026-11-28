@@ -26,6 +26,16 @@ abstract trait HasBoomUOP extends BoomBundle
   val uop = new MicroOp()
 }
 
+// FIFOrder: which queue a uop belongs to. A uop is one micro-operation.
+// OOO is the conventional out-of-order queue. The other three values are the side FIFOs:
+// ready at dispatch, almost ready at dispatch, and load-tail dependents.
+object FIFOClass {
+  val OOO     = 0.U
+  val R_AT_D  = 1.U
+  val AR_AT_D = 2.U
+  val LD_TAIL = 3.U
+}
+
 /**
  * MicroOp passing through the pipeline
  */
@@ -39,6 +49,8 @@ class MicroOp(implicit p: Parameters) extends BoomBundle
   val is_rvc           = Bool()
   val debug_pc         = UInt(coreMaxAddrBits.W)
   val iq_type          = UInt(IQT_SZ.W)        // which issue unit do we use?
+  // FIFOrder: which queue inside that unit. Defaults to the conventional out-of-order queue (FIFOClass.OOO).
+  val fClass           = UInt(2.W)
   val fu_code          = UInt(FUConstants.FUC_SZ.W) // which functional unit do we use?
   val ctrl             = new CtrlSignals
 

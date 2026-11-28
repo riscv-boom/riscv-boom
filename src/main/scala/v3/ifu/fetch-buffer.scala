@@ -95,6 +95,8 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
       val pc = (bankAlign(io.enq.bits.pc) + (i << 1).U)
 
       in_uops(i)                := DontCare
+      // FIFOrder: this is where a fetched instruction first becomes a uop. It starts conventional.
+      in_uops(i).fClass         := FIFOClass.OOO
       in_mask(i)                := io.enq.valid && io.enq.bits.mask(i)
       in_uops(i).edge_inst      := false.B
       in_uops(i).debug_pc       := pc

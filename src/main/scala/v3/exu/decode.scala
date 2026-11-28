@@ -478,6 +478,8 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
 
   val uop = Wire(new MicroOp())
   uop := io.enq.uop
+  // FIFOrder: classification has not happened yet. Every decoded uop starts in the conventional queue.
+  uop.fClass := FIFOClass.OOO
 
   var decode_table = XDecode.table
   if (usingFPU) decode_table ++= FDecode.table

@@ -19,6 +19,24 @@ import boom.v3.ifu._
 import boom.v3.exu._
 import boom.v3.lsu._
 
+// FIFOrder: knobs for the triple-FIFO issue policy (Alipour et al., Sec. IV.D).
+// A uop is one micro-operation. Each enabled issue unit keeps a conventional
+// out-of-order queue and adds three FIFOs that borrow entries from that same budget:
+//   rd     = ready at dispatch (operands are already ready when the uop is dispatched)
+//   ard    = almost ready at dispatch (operands will be produced by uops sitting in a FIFO)
+//   ldTail = load-tail dependents (uops whose operand comes from a load)
+// Both enables default to false, so a normal BOOM build is unchanged.
+case class FIFOrderParams(
+  enableInt: Boolean = false,
+  enableFp: Boolean = false,
+  intRdDepth: Int = 6,
+  intArdDepth: Int = 6,
+  intLdTailDepth: Int = 6,
+  fpRdDepth: Int = 4,
+  fpArdDepth: Int = 4,
+  fpLdTailDepth: Int = 4
+)
+
 /**
  * Default BOOM core parameters
  */
@@ -102,7 +120,10 @@ case class BoomCoreParams(
   /* debug stuff */
   enableCommitLogPrintf: Boolean = false,
   enableBranchPrintf: Boolean = false,
-  enableMemtracePrintf: Boolean = false
+  enableMemtracePrintf: Boolean = false,
+
+  // FIFOrder: shared policy knobs. The default keeps both units as one conventional queue.
+  fifoOrder: FIFOrderParams = FIFOrderParams()
 
 // DOC include end: BOOM Parameters
 ) extends freechips.rocketchip.tile.CoreParams
@@ -232,6 +253,52 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val memWidth = memIssueParam.issueWidth
 
   issueParams.map(x => require(x.dispatchWidth <= coreWidth && x.dispatchWidth > 0))
+
+  // FIFOrder: derived queue sizes. The memory issue queue is not part of this split.
+  // When a unit is off, its FIFO depths are 0 and the conventional queue keeps every baseline entry.
+  // When a unit is on, conventional entries = baseline entries - (rd + ard + ldTail).
+  // Issue width is not in that budget: the derived IssueParams copies the configured width through.
+  val fifoOrder = boomParams.fifoOrder
+
+  val intRdDepth     = if (fifoOrder.enableInt) fifoOrder.intRdDepth else 0
+  val intArdDepth    = if (fifoOrder.enableInt) fifoOrder.intArdDepth else 0
+  val intLdTailDepth = if (fifoOrder.enableInt) fifoOrder.intLdTailDepth else 0
+  val fpRdDepth      = if (fifoOrder.enableFp) fifoOrder.fpRdDepth else 0
+  val fpArdDepth     = if (fifoOrder.enableFp) fifoOrder.fpArdDepth else 0
+  val fpLdTailDepth  = if (fifoOrder.enableFp) fifoOrder.fpLdTailDepth else 0
+
+  val fpIssueParam = issueParams.find(_.iqType == IQT_FP.litValue)
+
+  // Baseline entry count is whatever the config already put in IssueParams (MegaBoom: INT 40, FP 32).
+  val intBaselineEntries = intIssueParam.numEntries
+  val fpBaselineEntries  = fpIssueParam.map(_.numEntries).getOrElse(0)
+  val intOooEntries = intBaselineEntries - (intRdDepth + intArdDepth + intLdTailDepth)
+  val fpOooEntries  = fpBaselineEntries - (fpRdDepth + fpArdDepth + fpLdTailDepth)
+
+  // Conventional-queue description. Only the entry count can differ from the baseline IssueParams.
+  val intConvIssueParam = intIssueParam.copy(numEntries = intOooEntries)
+  val fpConvIssueParam  = fpIssueParam.map(_.copy(numEntries = fpOooEntries))
+
+  require(fifoOrder.intRdDepth >= 0 && fifoOrder.intArdDepth >= 0 && fifoOrder.intLdTailDepth >= 0,
+    "FIFOrder integer FIFO depths must be >= 0")
+  require(fifoOrder.fpRdDepth >= 0 && fifoOrder.fpArdDepth >= 0 && fifoOrder.fpLdTailDepth >= 0,
+    "FIFOrder floating-point FIFO depths must be >= 0")
+  // Total number of entries stays equal to the baseline queue: conventional + three FIFOs.
+  require(intOooEntries + intRdDepth + intArdDepth + intLdTailDepth == intBaselineEntries,
+    "FIFOrder integer entries must sum to the baseline issue queue")
+  require(fpOooEntries + fpRdDepth + fpArdDepth + fpLdTailDepth == fpBaselineEntries,
+    "FIFOrder floating-point entries must sum to the baseline issue queue")
+  require(!fifoOrder.enableInt || intConvIssueParam.numEntries > 0,
+    s"FIFOrder integer conventional queue must stay > 0, got ${intConvIssueParam.numEntries} (baseline $intBaselineEntries)")
+  require(!fifoOrder.enableFp || fpIssueParam.isDefined,
+    "FIFOrder floating-point mode needs a floating-point issue queue")
+  require(!fifoOrder.enableFp || fpConvIssueParam.exists(_.numEntries > 0),
+    s"FIFOrder floating-point conventional queue must stay > 0, got $fpOooEntries (baseline $fpBaselineEntries)")
+  // Issue width stays the width already chosen in IssueParams (MegaBoom: INT 4, FP 2). MEM is untouched.
+  require(intConvIssueParam.issueWidth == intIssueParam.issueWidth,
+    "FIFOrder must not change the integer issue width")
+  require(fpConvIssueParam.forall(_.issueWidth == fpIssueParam.get.issueWidth),
+    "FIFOrder must not change the floating-point issue width")
 
   //************************************
   // Load/Store Unit

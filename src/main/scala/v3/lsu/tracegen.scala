@@ -13,7 +13,7 @@ import freechips.rocketchip.tilelink.{TLInwardNode, TLIdentityNode, TLOutwardNod
 import freechips.rocketchip.interrupts._
 import freechips.rocketchip.subsystem._
 import boom.v3.lsu.{BoomNonBlockingDCache, LSU, LSUCoreIO}
-import boom.v3.common.{BoomTileParams, MicroOp, BoomCoreParams, BoomModule}
+import boom.v3.common.{BoomTileParams, MicroOp, BoomCoreParams, BoomModule, FIFOClass}
 import freechips.rocketchip.prci.ClockSinkParameters
 
 
@@ -55,6 +55,8 @@ class BoomLSUShim(implicit p: Parameters) extends BoomModule()(p)
   )
 
   val tracegen_uop = WireInit((0.U).asTypeOf(new MicroOp))
+  // FIFOrder: tracegen builds a fresh uop from scratch. 0 is the conventional class; say so explicitly.
+  tracegen_uop.fClass       := FIFOClass.OOO
   tracegen_uop.uses_ldq     := isRead(io.tracegen.req.bits.cmd) && !isWrite(io.tracegen.req.bits.cmd)
   tracegen_uop.uses_stq     := isWrite(io.tracegen.req.bits.cmd)
   tracegen_uop.rob_idx      := rob_tail
