@@ -44,6 +44,7 @@ import boom.v3.common._
 import boom.v3.ifu.{GlobalHistory, HasBoomFrontendParameters}
 import boom.v3.exu.FUConstants._
 import boom.v3.util._
+import midas.targetutils.SynthesizePrintf
 
 /**
  * Top level core object that connects the Frontend to the rest of the pipeline.
@@ -63,6 +64,13 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val fcsr_rm = UInt(freechips.rocketchip.tile.FPConstants.RM_SZ.W)
     val tma_counters = if (boomParams.enableTMACounters)
       Some(Output(Vec(BoomPerfCounterConsts.NUM_COUNTERS, UInt(xLen.W)))) else None
+    val pipeline_trace_ctrl = if (boomParams.enablePipelineTrace)
+      Some(Input(new Bundle {
+        val trace_enable    = Bool()
+        val periodic_en     = Bool()
+        val interval_period = UInt(64.W)
+        val interval_length = UInt(64.W)
+      })) else None
   })
 
   io.ptw_tlb := DontCare
@@ -185,6 +193,12 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   // The individual branch resolutions from each ALU
   val brinfos = Reg(Vec(coreWidth, new BrResolutionInfo()))
+  // Pre-decoded one-hot of each ALU's branch tag, registered alongside brinfos so the
+  // (1.U << br_tag) decoder is hoisted off the high-fanout brupdate.b1 broadcast cone.
+  // br_tag is assigned at rename (known many cycles early), so decoding it before this
+  // register adds no delay to a slack-critical path while removing a barrel shifter from
+  // the launch cone of resolve_mask/mispredict_mask. Equivalent to (valid << br_tag).
+  val brinfo_tag_ohs = Reg(Vec(coreWidth, UInt(maxBrCount.W)))
 
   // "Merged" branch update info from all ALUs
   // brmask contains masks for rapidly clearing mispredicted instructions
@@ -197,12 +211,13 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   brupdate.b1 := b1
   brupdate.b2 := b2
 
-  for ((b, a) <- brinfos zip exe_units.alu_units) {
+  for (((b, oh), a) <- brinfos zip brinfo_tag_ohs zip exe_units.alu_units) {
     b := a.io.brinfo
     b.valid := a.io.brinfo.valid && !rob.io.flush.valid
+    oh := UIntToOH(a.io.brinfo.uop.br_tag, maxBrCount)
   }
-  b1.resolve_mask := brinfos.map(x => x.valid << x.uop.br_tag).reduce(_|_)
-  b1.mispredict_mask := brinfos.map(x => (x.valid && x.mispredict) << x.uop.br_tag).reduce(_|_)
+  b1.resolve_mask    := (brinfos zip brinfo_tag_ohs).map { case (x, oh) => Mux(x.valid, oh, 0.U) }.reduce(_|_)
+  b1.mispredict_mask := (brinfos zip brinfo_tag_ohs).map { case (x, oh) => Mux(x.valid && x.mispredict, oh, 0.U) }.reduce(_|_)
 
   // Find the oldest mispredict and use it to update indices
   var mispredict_val = false.B
@@ -763,6 +778,20 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
 
 
+    // --- Critical-path retiming of TMA observability accumulation ---
+    // These counters are dontTouch'd diagnostics consumed offline, so attributing
+    // each event one cycle later is functionally and IPC-neutral. Registering the
+    // per-cycle classification/increment terms one stage before the 64-bit
+    // accumulators pulls the wide adds and multi-term reductions (which were
+    // chaining late dcache/lsu/dispatch signals straight into the counters) out
+    // of the long combinational cone.
+    val tma_slot_frontend_bound_r = RegNext(tma_slot_frontend_bound, VecInit(Seq.fill(coreWidth)(false.B)))
+    val tma_slot_backend_bound_r  = RegNext(tma_slot_backend_bound,  VecInit(Seq.fill(coreWidth)(false.B)))
+    val tma_slot_bad_spec_r       = RegNext(tma_slot_bad_spec,       VecInit(Seq.fill(coreWidth)(false.B)))
+    val tma_in_recovery_r         = RegNext(tma_in_recovery, false.B)
+    val tma_fetch_valid_r         = RegNext(tma_fetch_valid, false.B)
+    def tmaPipe(x: UInt): UInt    = RegNext(x, 0.U(x.getWidth.W))
+
     // TMA L1 counters
     // Retiring is counted at commit (arch_valids), not decode, to match instret.
     // Bad speculation is derived at read time as the aggregate remainder:
@@ -774,10 +803,10 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val tma_ctr_backend_bound  = RegInit(0.U(xLen.W))
     val tma_ctr_bad_spec       = RegInit(0.U(xLen.W))
 
-    tma_ctr_retiring       := tma_ctr_retiring       + PopCount(rob.io.commit.arch_valids.asUInt)
-    tma_ctr_frontend_bound := tma_ctr_frontend_bound + PopCount(tma_slot_frontend_bound.asUInt)
-    tma_ctr_backend_bound  := tma_ctr_backend_bound  + PopCount(tma_slot_backend_bound.asUInt)
-    tma_ctr_bad_spec       := tma_ctr_bad_spec       + PopCount(tma_slot_bad_spec.asUInt) + rob.io.tma_killed_by_branch_count + rob.io.tma_killed_by_rollback_count + rename_stage.io.tma_kill_machine_clear + rename_stage.io.tma_kill_branch_mispredict
+    tma_ctr_retiring       := tma_ctr_retiring       + tmaPipe(PopCount(rob.io.commit.arch_valids.asUInt))
+    tma_ctr_frontend_bound := tma_ctr_frontend_bound + PopCount(tma_slot_frontend_bound_r.asUInt)
+    tma_ctr_backend_bound  := tma_ctr_backend_bound  + PopCount(tma_slot_backend_bound_r.asUInt)
+    tma_ctr_bad_spec       := tma_ctr_bad_spec       + tmaPipe(PopCount(tma_slot_bad_spec_r.asUInt) + rob.io.tma_killed_by_branch_count + rob.io.tma_killed_by_rollback_count + rename_stage.io.tma_kill_machine_clear + rename_stage.io.tma_kill_branch_mispredict)
 
     dontTouch(tma_ctr_retiring)
     dontTouch(tma_ctr_frontend_bound)
@@ -788,10 +817,10 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val tma_ctr_fetch_latency   = RegInit(0.U(xLen.W))
     val tma_ctr_fetch_bandwidth = RegInit(0.U(xLen.W))
 
-    val frontend_slots_this_cycle = PopCount(tma_slot_frontend_bound.asUInt)
-    when (!tma_in_recovery && !tma_fetch_valid) {
+    val frontend_slots_this_cycle = PopCount(tma_slot_frontend_bound_r.asUInt)
+    when (!tma_in_recovery_r && !tma_fetch_valid_r) {
       tma_ctr_fetch_latency := tma_ctr_fetch_latency + frontend_slots_this_cycle
-    } .elsewhen (!tma_in_recovery && tma_fetch_valid && frontend_slots_this_cycle > 0.U) {
+    } .elsewhen (!tma_in_recovery_r && tma_fetch_valid_r && frontend_slots_this_cycle > 0.U) {
       tma_ctr_fetch_bandwidth := tma_ctr_fetch_bandwidth + frontend_slots_this_cycle
     }
 
@@ -818,30 +847,22 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val tma_ctr_memory_bound = RegInit(0.U(xLen.W))
     val tma_ctr_core_bound   = RegInit(0.U(xLen.W))
 
-    // Per-slot signal: this slot's instruction is valid and stalled specifically because the IQ is full
-    val dis_iq_full_stall = (0 until coreWidth).map(w =>
-      dis_valids(w) && (!dispatcher.io.ren_uops(w).ready || rob.io.full || ren_stalls(w)))
+    // Declared convention (matches Intel TMA practice): memory wins on
+    // overlap — a cycle is memory-bound if a demand L1D refill is in
+    // flight, or memory structures (LDQ/STQ/mem-IQ) backpressure dispatch.
+    val tma_mem_backpressure = (0 until coreWidth).map(w =>
+      dis_valids(w) && ((io.lsu.ldq_full(w) && dis_uops(w).uses_ldq) ||
+                        (io.lsu.stq_full(w) && dis_uops(w).uses_stq))).reduce(_||_) ||
+      tma_mem_iq_full
+    val tma_backend_cycle_is_memory = tma_mem_backpressure || io.lsu.refill_in_flight
 
-    // Per-slot: IQ-full stall while a demand dcache refill is in flight (memory-bound IQ pressure)
-    val dis_iq_full_dcache_miss = (0 until coreWidth).map(w =>
-      (dis_iq_full_stall(w)) && io.lsu.refill_in_flight)
-
-    val refill_blocking_decode = dis_iq_full_dcache_miss.reduce(_||_)
-
-    // Use PopCount to correctly count across all slots (`:=` in a for loop
-    // would only keep the last slot's increment due to last-connect semantics)
-    val mem_bound_slots = PopCount(VecInit((0 until coreWidth).map { w =>
-      tma_slot_backend_bound(w) && dis_valids(w) && (
-        (io.lsu.ldq_full(w) && dis_uops(w).uses_ldq) ||
-        (io.lsu.stq_full(w) && dis_uops(w).uses_stq) ||
-        tma_mem_iq_full ||
-        refill_blocking_decode) 
-        // refill_blocking_decode is a heuristic for memory bound 
-        // where the IQs are full (blocking any dispatch) and there
-        // is an outstanding refill request in dcache
-    }))
-    tma_ctr_memory_bound := tma_ctr_memory_bound + mem_bound_slots
-    tma_ctr_core_bound   := tma_ctr_core_bound + (PopCount(tma_slot_backend_bound.asUInt) - mem_bound_slots)
+    val mem_bound_slots = Mux(tma_backend_cycle_is_memory,
+                              PopCount(tma_slot_backend_bound.asUInt), 0.U)
+    // master registers the slot vectors by one cycle (tma_slot_backend_bound_r);
+    // register the memory count identically so mem + core == backend stays exact.
+    val mem_bound_slots_r = RegNext(mem_bound_slots, 0.U(mem_bound_slots.getWidth.W))
+    tma_ctr_memory_bound := tma_ctr_memory_bound + mem_bound_slots_r
+    tma_ctr_core_bound   := tma_ctr_core_bound + (PopCount(tma_slot_backend_bound_r.asUInt) - mem_bound_slots_r)
 
     dontTouch(tma_ctr_memory_bound)
     dontTouch(tma_ctr_core_bound)
@@ -1036,9 +1057,9 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     val tma_ctr_load_nack_retries           = RegInit(0.U(xLen.W))
 
     if (boomParams.enableMemOrderCounters) {
-      tma_ctr_stld_fwd_stall_cycles   := tma_ctr_stld_fwd_stall_cycles + io.lsu.perf.stldForwardStall
-      tma_ctr_stld_fwd_success        := tma_ctr_stld_fwd_success + io.lsu.perf.stldForwardSuccess
-      tma_ctr_stld_fwd_wakeup_retries := tma_ctr_stld_fwd_wakeup_retries + io.lsu.perf.stldForwardWakeupRetry
+      tma_ctr_stld_fwd_stall_cycles   := tma_ctr_stld_fwd_stall_cycles + tmaPipe(io.lsu.perf.stldForwardStall)
+      tma_ctr_stld_fwd_success        := tma_ctr_stld_fwd_success + tmaPipe(io.lsu.perf.stldForwardSuccess)
+      tma_ctr_stld_fwd_wakeup_retries := tma_ctr_stld_fwd_wakeup_retries + tmaPipe(io.lsu.perf.stldForwardWakeupRetry)
       tma_ctr_stld_block_load_wakeup  := tma_ctr_stld_block_load_wakeup + io.lsu.perf.stldBlockLoadWakeup
       tma_ctr_mem_order_failures      := tma_ctr_mem_order_failures +
         (io.lsu.lxcpt.valid && io.lsu.lxcpt.bits.cause === MINI_EXCEPTION_MEM_ORDERING)
@@ -1841,6 +1862,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   for (w <- 0 until coreWidth) {
     io.lsu.dis_uops(w).valid := dis_fire(w)
     io.lsu.dis_uops(w).bits  := dis_uops(w)
+    io.lsu.dis_uops_valid_early(w) := dis_valids(w)
   }
 
   // tell LSU about committing loads and stores to clear entries
@@ -2060,6 +2082,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   if (usingFPU) {
     fp_pipeline.io.debug_tsc_reg := debug_tsc_reg
+    // trace_en is wired later in the PIPELINE_TRACE block (after periodic logic computes it)
   }
 
   //-------------------------------------------------------------
@@ -2137,6 +2160,126 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
         new_ghist)
     }
     debug_ghist := new_ghist
+  }
+
+  //-------------------------------------------------------------
+  // **** Full Pipeline Trace ****
+  //-------------------------------------------------------------
+  // One line per stage per instruction, prefixed with "PT" and a sequence
+  // number.  Post-process with `grep ^PT | sort -k2,2n -s` to group by
+  // instruction.  Gated by enablePipelineTrace; zero overhead when off.
+
+  if (PIPELINE_TRACE) {
+    val tsc = debug_tsc_reg
+    val ctrl = io.pipeline_trace_ctrl.get
+
+    // Periodic mode: count retired instructions, trace for intervalLength
+    // at the start of each intervalPeriod.
+    val retire_counter = RegInit(0.U(64.W))
+    val num_retiring = PopCount(rob.io.commit.arch_valids.asUInt)
+    retire_counter := Mux(retire_counter +& num_retiring >= ctrl.interval_period && ctrl.interval_period =/= 0.U,
+                          0.U,
+                          retire_counter + num_retiring)
+    val periodic_active = !ctrl.periodic_en || (retire_counter < ctrl.interval_length)
+
+    val trace_en = ctrl.trace_enable && periodic_active
+
+    // Wire trace_en to FP pipeline (it has its own FP-stage trace printfs)
+    if (usingFPU) {
+      fp_pipeline.io.trace_en.get := trace_en
+    }
+
+    // FETCH — instructions entering decode from fetch buffer
+    for (w <- 0 until coreWidth) {
+      when (trace_en && io.ifu.fetchpacket.fire && io.ifu.fetchpacket.bits.uops(w).valid) {
+        val u = io.ifu.fetchpacket.bits.uops(w).bits
+        SynthesizePrintf(printf("PT %d %d fet 0x%x 0x%x ftq=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.ftq_idx))
+      }
+    }
+
+    // DECODE — instruction fires past decode
+    for (w <- 0 until coreWidth) {
+      when (trace_en && dec_fire(w)) {
+        val u = dec_uops(w)
+        SynthesizePrintf(printf("PT %d %d dec 0x%x DASM(0x%x)\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst))
+      }
+    }
+
+    // DISPATCH — leaves rename/dispatch, enters ROB + issue queue
+    for (w <- 0 until coreWidth) {
+      when (trace_en && dis_fire(w)) {
+        val u = dis_uops(w)
+        SynthesizePrintf(printf("PT %d %d dis 0x%x 0x%x rob=%d iq=%d ldq=%d stq=%d pdst=%d prs1=%d prs2=%d stale=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+          u.rob_idx, u.iq_type, u.ldq_idx, u.stq_idx,
+          u.pdst, u.prs1, u.prs2, u.stale_pdst))
+      }
+    }
+
+    // ISSUE — selected from issue queue
+    for (w <- 0 until exe_units.numIrfReaders) {
+      when (trace_en && iss_valids(w)) {
+        val u = iss_uops(w)
+        SynthesizePrintf(printf("PT %d %d iss 0x%x 0x%x fu=%d\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst, u.fu_code))
+      }
+    }
+
+    // REGISTER READ — operands read, going to execute
+    for (w <- 0 until exe_units.numIrfReaders) {
+      when (trace_en && iregister_read.io.exe_reqs(w).valid) {
+        val u = iregister_read.io.exe_reqs(w).bits.uop
+        SynthesizePrintf(printf("PT %d %d rrd 0x%x 0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst))
+      }
+    }
+
+    // EXECUTE / WRITEBACK — functional unit produces a result
+    for (i <- 0 until exe_units.length) {
+      if (exe_units(i).writesIrf) {
+        when (trace_en && exe_units(i).io.iresp.valid) {
+          val u = exe_units(i).io.iresp.bits.uop
+          SynthesizePrintf(printf("PT %d %d exe 0x%x 0x%x pdst=%d data=0x%x\n",
+            u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+            u.pdst, exe_units(i).io.iresp.bits.data))
+        }
+      }
+    }
+
+    // MEMORY — load data returns from the memory system
+    for (i <- 0 until memWidth) {
+      when (trace_en && mem_resps(i).valid) {
+        val u = mem_resps(i).bits.uop
+        SynthesizePrintf(printf("PT %d %d mem 0x%x 0x%x pdst=%d data=0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+          u.pdst, mem_resps(i).bits.data))
+      }
+    }
+
+    // COMMIT — ROB retires instruction
+    for (w <- 0 until coreWidth) {
+      when (trace_en && rob.io.commit.arch_valids(w)) {
+        val u = rob.io.commit.uops(w)
+        SynthesizePrintf(printf("PT %d %d com 0x%x DASM(0x%x) rd=%d data=0x%x\n",
+          u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+          u.ldst, rob.io.commit.debug_wdata(w)))
+      }
+    }
+
+    // MISPREDICT — branch resolution detects wrong path
+    when (trace_en && brupdate.b2.mispredict) {
+      val u = brupdate.b2.uop
+      SynthesizePrintf(printf("PT %d %d mis 0x%x 0x%x tgt=0x%x\n",
+        u.debug_seqno, tsc, u.debug_pc, u.debug_inst,
+        brupdate.b2.jalr_target))
+    }
+
+    // FLUSH — full pipeline flush (exception, etc.)
+    when (trace_en && RegNext(rob.io.flush.valid)) {
+      SynthesizePrintf(printf("PT 0 %d flush\n", tsc))
+    }
   }
 
   // TODO: Does anyone want this debugging functionality?

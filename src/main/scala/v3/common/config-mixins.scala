@@ -56,6 +56,28 @@ class WithBoomBranchPrintf extends Config((site, here, up) => {
   }
 })
 
+// Full pipeline trace: prints one line per stage per instruction with a
+// sequence number prefix. Post-process with `sort -k2,2n -s` to group by
+// instruction. Enable with +verbose in Verilator simulation.
+// All parameters are runtime-writable via the MMIO device at 0x10100000.
+class WithBoomPipelineTrace(
+    enOnStartup: Boolean = true,
+    periodicEn: Boolean = false,
+    intervalPeriod: Int = 0,
+    intervalLength: Int = 0
+) extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
+      enablePipelineTrace = true,
+      pipelineTraceEnOnStartup = enOnStartup,
+      pipelineTracePeriodicEn = periodicEn,
+      pipelineTraceIntervalPeriod = intervalPeriod,
+      pipelineTraceIntervalLength = intervalLength
+    )))
+    case other => other
+  }
+})
+
 class WithBoomTMACounters extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
@@ -349,6 +371,7 @@ class WithNMegaBoomsBigCaches(n: Int = 1) extends Config(
               maxBrCount = 20,
               numFetchBufferEntries = 32,
               enablePrefetching = true,
+              enableFastLoadUse = false,        // timing: disable spec load wakeup (incompatible with registered load writeback below)
               numDCacheBanks = 1,
               ftq = FtqParameters(nEntries=40),
               fpu = Some(freechips.rocketchip.tile.FPUParams(sfmaLatency=4, dfmaLatency=4, divSqrt=true))
