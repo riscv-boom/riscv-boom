@@ -141,7 +141,7 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
     for (i <- 0 until fetchWidth) {
       in_uops(i).debug_seqno := seqno_counter + seqno_offset
       // TimingFbEnqSel: the offsets from the slot mask (equal to in_mask for an enqueued packet; no enqueue valid)
-      seqno_offset = seqno_offset + (if (enableTimingFbEnqSel) io.enq.bits.mask(i) else in_mask(i)).asUInt
+      seqno_offset = seqno_offset + io.enq.bits.mask(i).asUInt
     }
     when (do_enq) {
       seqno_counter := seqno_counter + PopCount(in_mask)
@@ -157,10 +157,9 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
   }
 
   // TimingFbEnqSel (timing): the positions ripple over the packet's slot mask (F4 flops), not over in_mask, which
-  // carried io.enq.valid (F3 -> f4_delay -> the enqueue valid) into all fetchWidth stages of the chain and then into a
-  // fetchWidth-deep priority write chain per entry. Positions are read only for an enqueued packet, whose in_mask is
-  // its slot mask, so io.enq.valid now gates just the entry write enables and the tail update.
-  val pos_mask: Seq[Bool] = if (enableTimingFbEnqSel) io.enq.bits.mask.asBools else in_mask
+  // carries io.enq.valid (F3 -> f4_delay -> the enqueue valid). Positions are read only for an enqueued packet, whose
+  // in_mask is its slot mask, so io.enq.valid gates just the entry write enables and the tail update.
+  val pos_mask: Seq[Bool] = io.enq.bits.mask.asBools
   var enq_idx = tail
   for (i <- 0 until fetchWidth) {
     enq_idxs(i) := enq_idx
@@ -168,24 +167,14 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
   }
 
   // Step 3: Write MicroOps into the RAM.
-  if (enableTimingFbEnqSel) {
-    // TimingFbEnqSel: entry j takes the slot positioned at it by an AND-OR select (masked slots' positions are
-    // distinct: fewer slots than entries); the last-connect priority chain picked the same single slot
-    for (j <- 0 until numEntries) {
-      val sel = VecInit((0 until fetchWidth).map(i => io.enq.bits.mask(i) && enq_idxs(i)(j)))
-      when (do_enq && io.enq.valid && sel.asUInt.orR) {
-        ram(j) := Mux1H(sel, in_uops)
-      }
-      when (!reset.asBool) { assert(PopCount(sel) <= 1.U, "TimingFbEnqSel: two slots at one entry") }
+  // TimingFbEnqSel: entry j takes the slot positioned at it by an AND-OR select (masked slots' positions are
+  // distinct: fewer slots than entries)
+  for (j <- 0 until numEntries) {
+    val sel = VecInit((0 until fetchWidth).map(i => io.enq.bits.mask(i) && enq_idxs(i)(j)))
+    when (do_enq && io.enq.valid && sel.asUInt.orR) {
+      ram(j) := Mux1H(sel, in_uops)
     }
-  } else {
-    for (i <- 0 until fetchWidth) {
-      for (j <- 0 until numEntries) {
-        when (do_enq && in_mask(i) && enq_idxs(i)(j)) {
-          ram(j) := in_uops(i)
-        }
-      }
-    }
+    when (!reset.asBool) { assert(PopCount(sel) <= 1.U, "TimingFbEnqSel: two slots at one entry") }
   }
 
   //-------------------------------------------------------------
@@ -259,9 +248,8 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
   // **** Update State ****
   //-------------------------------------------------------------
 
-  // TimingFbEnqSel: enq_idx follows the slot mask, so the tail moves only with an enqueued packet (the parent's
-  // valid-gated chain left it unchanged otherwise)
-  when (do_enq && (if (enableTimingFbEnqSel) io.enq.valid else true.B)) {
+  // TimingFbEnqSel: enq_idx follows the slot mask, so the tail moves only with an enqueued packet
+  when (do_enq && io.enq.valid) {
     tail := enq_idx
     when (in_mask.reduce(_||_)) {
       maybe_full := true.B

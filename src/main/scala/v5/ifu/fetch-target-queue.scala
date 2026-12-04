@@ -261,7 +261,6 @@ class FetchTargetQueue(implicit p: Parameters) extends BoomModule
   val ras_update_call      = WireInit(false.B)
   val ras_update_call_addr = WireInit(0.U(vaddrBitsExtended.W))
   io.ras_update_call      := RegNext(ras_update_call)
-  io.ras_update_call_addr := RegNext(ras_update_call_addr)
   io.ras_update_ckpt      := DontCare
   ras_ckpt.foreach { r =>
     val rd = r.read(io.redirect.bits, io.redirect.valid)
@@ -361,13 +360,20 @@ class FetchTargetQueue(implicit p: Parameters) extends BoomModule
   val redirect_entry = ram(redirect_idx)
   val redirect_new_entry = WireInit(redirect_entry)
 
+  // TageSC (perf_opt 0): a ROB flush redirect (no mispredict: flush_next / refetch) that refetches inside this entry
+  // leaves its slots from the refetched instruction on unexecuted. Cut the entry there, as a mispredict does, so its
+  // commit update does not train those branches with their own predictions as outcomes. Unverified outcomes broke
+  // the corrector's training: the branch right after a FENCE (the OpenSBI UART poll loop's bltz, refetched after every
+  // flush) was trained not-taken by its flushed copy and taken by its refetched copy, which share TAGE / BIM / SC
+  // entries, and stayed predicted not-taken (xalancbmk c13: 99.9% mispredicted). Trap / eret targets lie outside the
+  // entry and leave it whole, as before.
   // TimingRedirectSplit: TageSC's cut of a flush-redirected entry (redirect block below) is made here, in the cycle that writes
   // the entry back, from the registered redirect PC and index (pcs(r_idx) is unchanged: the enqueue never writes an allocated
   // entry). io.redirect_pc and io.redirect.bits, late through the core's E-cycle redirect select, then end at registers
   // instead of running through the 39-bit offset subtract and the cut into the written-back entry.
   val r_redirect_new_entry = RegNext(redirect_new_entry)
   val r_entry_fixed = WireInit(r_redirect_new_entry)
-  if (enableTageSC && enableRedirectSplit) {
+  if (enableTageSC) {
     val r_cut_req     = RegNext(io.redirect.valid && !io.brupdate.b2.mispredict, false.B)
     val r_redirect_pc = RegNext(io.redirect_pc)
     val r_idx         = RegNext(io.redirect.bits)
@@ -405,26 +411,6 @@ class FetchTargetQueue(implicit p: Parameters) extends BoomModule
       ras_update_call_addr := bankAlign(pcs(redirect_idx)) + (new_cfi_idx << 1) +
                               Mux(redirect_entry.cfi_npc_plus4, 4.U, 2.U)
     }
-    if (enableTageSC && !enableRedirectSplit) { // TimingRedirectSplit: applied a cycle later (r_entry_fixed above)
-      // TageSC (perf_opt 0): a ROB flush redirect (no mispredict: flush_next / refetch) that refetches inside this entry
-      // leaves its slots from the refetched instruction on unexecuted. Cut the entry there, as a mispredict does, so its
-      // commit update does not train those branches with their own predictions as outcomes. Unverified outcomes broke
-      // the corrector's training: the branch right after a FENCE (the OpenSBI UART poll loop's bltz, refetched after every
-      // flush) was trained not-taken by its flushed copy and taken by its refetched copy, which share TAGE / BIM / SC
-      // entries, and stayed predicted not-taken (xalancbmk c13: 99.9% mispredicted). Trap / eret targets lie outside the
-      // entry and leave it whole, as before.
-      when (!io.brupdate.b2.mispredict) {
-        val off = io.redirect_pc - bankAlign(pcs(redirect_idx))
-        when (off < fetchBytes.U) {
-          val cut = off(log2Ceil(fetchBytes)-1, 1)
-          redirect_new_entry.br_mask := redirect_entry.br_mask & ~MaskUpper(UIntToOH(cut, fetchWidth))
-          when (redirect_entry.cfi_idx.valid && redirect_entry.cfi_idx.bits >= cut) {
-            redirect_new_entry.cfi_idx.valid := false.B
-            redirect_new_entry.cfi_taken     := false.B
-          }
-        }
-      }
-    }
 
     ras_update     := true.B
     ras_update_pc  := redirect_entry.ras_top
@@ -439,19 +425,16 @@ class FetchTargetQueue(implicit p: Parameters) extends BoomModule
   }
 
   // TimingRasCallAddr (timing): a mispredicted call's push address (the RAS repair, the cycle after the redirect) is
-  // formed in that cycle from the registered redirect index and branch offset. The late E-cycle redirect index used to
-  // read pcs / ram and then run the 40-bit add into io_ras_update_call_addr_REG. pcs(rc_idx) and ram(rc_idx) still hold
+  // formed in that cycle from the registered redirect index and branch offset. pcs(rc_idx) and ram(rc_idx) still hold
   // the redirect cycle's values: the enqueue only writes a free entry, and the entry's write-back (r_entry_fixed above)
   // lands at the end of this cycle.
-  if (enableTimingRasCallAddr) {
-    val rc_idx    = RegNext(redirect_idx)
-    val rc_pc_lob = RegNext(io.brupdate.b2.uop.pc_lob)
-    val rc_entry  = ram(rc_idx)
-    val rc_cfi    = (rc_pc_lob ^ Mux(rc_entry.start_bank === 1.U, 1.U << log2Ceil(bankBytes), 0.U))(log2Ceil(fetchWidth), 1)
-    io.ras_update_call_addr := bankAlign(pcs(rc_idx)) + (rc_cfi << 1) + Mux(rc_entry.cfi_npc_plus4, 4.U, 2.U)
-    assert(!io.ras_update_call || io.ras_update_call_addr === RegNext(ras_update_call_addr),
-      "[ftq] TimingRasCallAddr: call address differs")
-  }
+  val rc_idx    = RegNext(redirect_idx)
+  val rc_pc_lob = RegNext(io.brupdate.b2.uop.pc_lob)
+  val rc_entry  = ram(rc_idx)
+  val rc_cfi    = (rc_pc_lob ^ Mux(rc_entry.start_bank === 1.U, 1.U << log2Ceil(bankBytes), 0.U))(log2Ceil(fetchWidth), 1)
+  io.ras_update_call_addr := bankAlign(pcs(rc_idx)) + (rc_cfi << 1) + Mux(rc_entry.cfi_npc_plus4, 4.U, 2.U)
+  assert(!io.ras_update_call || io.ras_update_call_addr === RegNext(ras_update_call_addr),
+    "[ftq] TimingRasCallAddr: call address differs")
 
   //-------------------------------------------------------------
   // **** Core Read PCs ****

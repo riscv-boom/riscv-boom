@@ -895,7 +895,7 @@ class Rob(
   io.empty        := empty
   // TimingRobEmpty: empty now and nothing enqueued now -> empty next cycle (entries only appear by enqueue), so this
   // copy is never "empty" while the ROB holds an entry; a ROB that empties by commit or flush reads empty a cycle late
-  io.empty_dis    := (if (enableRobEmptyReg) RegNext(empty && !io.enq_valids.reduce(_||_), true.B) else empty)
+  io.empty_dis    := RegNext(empty && !io.enq_valids.reduce(_||_), true.B)
   assert(!io.empty_dis || empty, "[rob] TimingRobEmpty: the registered empty copy says empty while the ROB is not")
   // FastRecovery: no dispatch in the two cycles before the flush-restore snap
   io.ready        := (rob_state === s_normal) && !full && !r_xcpt_val &&

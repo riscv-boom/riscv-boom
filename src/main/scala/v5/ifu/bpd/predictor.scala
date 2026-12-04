@@ -223,7 +223,7 @@ class BranchPredictor(implicit p: Parameters) extends BoomModule()(p)
 
     // Requests and responses
     val f0_req = Input(Valid(new BranchPredictionRequest))
-    // TimingS0NextBank: nextBank(f0_req.bits.pc), precomputed by the frontend beside its s0 select (read with the flag)
+    // TimingS0NextBank: nextBank(f0_req.bits.pc), precomputed by the frontend beside its s0 select
     val f0_nb  = Input(UInt(vaddrBitsExtended.W))
 
     val resp = Output(new Bundle {
@@ -240,9 +240,9 @@ class BranchPredictor(implicit p: Parameters) extends BoomModule()(p)
     // TimingL0MisFanout (timing): L0RegEntry's check of an L0 packet's first F3 cycle (frontend l0_mis): the f2
     // directions against the registered f1 ones the packet used (l0_chk_taken), on its branches (l0_chk_mask, zero
     // unless the check applies); both in fetch-slot order, swapped here instead of the banks' late f2 directions
-    val l0_chk_taken = if (enableTimingL0MisFanout) Some(Input(UInt(fetchWidth.W))) else None
-    val l0_chk_mask  = if (enableTimingL0MisFanout) Some(Input(UInt(fetchWidth.W))) else None
-    val l0_chk_mis   = if (enableTimingL0MisFanout) Some(Output(Bool())) else None
+    val l0_chk_taken = Some(Input(UInt(fetchWidth.W)))
+    val l0_chk_mask  = Some(Input(UInt(fetchWidth.W)))
+    val l0_chk_mis   = Some(Output(Bool()))
   })
 
   var total_memsize = 0
@@ -286,8 +286,8 @@ class BranchPredictor(implicit p: Parameters) extends BoomModule()(p)
     // TimingS0NextBank (timing): nextBank of a bank-0 fetch is its bank-aligned PC with the bank bit set (no carry); that
     // of a bank-1 fetch (the bank-0 predictors' PC, an increment of the fetch index) comes precomputed in io.f0_nb, so
     // no incrementer follows the frontend's s0 select into the s1 index registers
-    val f0_nb_b0 = if (enableTimingS0NextBank) bankAlign(io.f0_req.bits.pc) | bankBytes.U else nextBank(io.f0_req.bits.pc)
-    val f0_nb_b1 = if (enableTimingS0NextBank) io.f0_nb else nextBank(io.f0_req.bits.pc)
+    val f0_nb_b0 = bankAlign(io.f0_req.bits.pc) | bankBytes.U
+    val f0_nb_b1 = io.f0_nb
 
     when (bank(io.f0_req.bits.pc) === 0.U) {
       banked_lhist_providers(0).io.f0_valid := io.f0_req.valid
@@ -321,12 +321,8 @@ class BranchPredictor(implicit p: Parameters) extends BoomModule()(p)
     // TimingF1GhistLate (timing): the f0 history is registered as it comes (old_history and the last bank's pending
     // contribution) and its bank-1 view, histories(1) (a shift by the pending length), is formed at f1 behind the register
     // instead of in front of it, after the frontend's f1 next-history select
-    val (f1_hist0, f1_hist1) = if (enableTimingF1GhistLate) {
-      val f1_gh = RegNext(io.f0_req.bits.ghist)
-      (f1_gh.histories(0), f1_gh.histories(1))
-    } else {
-      (RegNext(io.f0_req.bits.ghist.histories(0)), RegNext(io.f0_req.bits.ghist.histories(1)))
-    }
+    val f1_gh = RegNext(io.f0_req.bits.ghist)
+    val (f1_hist0, f1_hist1) = (f1_gh.histories(0), f1_gh.histories(1))
     when (RegNext(bank(io.f0_req.bits.pc) === 0.U)) {
       banked_predictors(0).io.f1_ghist  := f1_hist0
       banked_predictors(1).io.f1_ghist  := f1_hist1
@@ -414,16 +410,14 @@ class BranchPredictor(implicit p: Parameters) extends BoomModule()(p)
 
   // TimingL0MisFanout (timing): each bank's f2 directions compared with its half of the slot-order inputs, chosen by the
   // registered f2 bank swap (the same select as resp.f2.preds), so the late directions see an XOR / AND / OR tree only
-  if (enableTimingL0MisFanout) {
-    def bankTaken(b: Int): UInt = VecInit(banked_predictors(b).io.resp.f2.map(_.taken)).asUInt
-    if (nBanks == 1) {
-      io.l0_chk_mis.get := ((bankTaken(0) ^ io.l0_chk_taken.get) & io.l0_chk_mask.get).orR
-    } else {
-      val sw = bank(io.resp.f2.pc) =/= 0.U // bank 0's predictions are the upper slots
-      def half(x: UInt, hi: Bool): UInt = Mux(hi, x(fetchWidth-1, bankWidth), x(bankWidth-1, 0))
-      io.l0_chk_mis.get := ((bankTaken(0) ^ half(io.l0_chk_taken.get,  sw)) & half(io.l0_chk_mask.get,  sw)).orR ||
-                           ((bankTaken(1) ^ half(io.l0_chk_taken.get, !sw)) & half(io.l0_chk_mask.get, !sw)).orR
-    }
+  def bankTaken(b: Int): UInt = VecInit(banked_predictors(b).io.resp.f2.map(_.taken)).asUInt
+  if (nBanks == 1) {
+    io.l0_chk_mis.get := ((bankTaken(0) ^ io.l0_chk_taken.get) & io.l0_chk_mask.get).orR
+  } else {
+    val sw = bank(io.resp.f2.pc) =/= 0.U // bank 0's predictions are the upper slots
+    def half(x: UInt, hi: Bool): UInt = Mux(hi, x(fetchWidth-1, bankWidth), x(bankWidth-1, 0))
+    io.l0_chk_mis.get := ((bankTaken(0) ^ half(io.l0_chk_taken.get,  sw)) & half(io.l0_chk_mask.get,  sw)).orR ||
+                         ((bankTaken(1) ^ half(io.l0_chk_taken.get, !sw)) & half(io.l0_chk_mask.get, !sw)).orR
   }
 
   // We don't care about meta from the f1 and f2 resps

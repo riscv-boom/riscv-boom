@@ -215,13 +215,6 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   // The individual branch resolutions from each ALU
   val brinfos = Reg(Vec(exe_units.alu_units.length, new BrResolutionInfo()))
-  // Pre-decoded one-hot of each ALU's branch tag, registered alongside brinfos so the
-  // (1.U << br_tag) decoder is hoisted off the high-fanout brupdate.b1 broadcast cone.
-  // br_tag is assigned at rename (known many cycles early), so decoding it before this
-  // register adds no delay to a slack-critical path while removing a barrel shifter from
-  // the launch cone of resolve_mask/mispredict_mask. Equivalent to (valid << br_tag).
-  val brinfo_tag_ohs = Reg(Vec(exe_units.alu_units.length, UInt(maxBrCount.W)))
-
   // "Merged" branch update info from all ALUs
   // brmask contains masks for rapidly clearing mispredicted instructions
   // brindices contains indices to reset pointers for allocated structures
@@ -233,26 +226,20 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   brupdate.b1 := b1
   brupdate.b2 := b2
 
-  for (((b, oh), a) <- brinfos zip brinfo_tag_ohs zip exe_units.alu_units) {
+  for ((b, a) <- brinfos zip exe_units.alu_units) {
     b := a.io.brinfo
     b.valid := a.io.brinfo.valid && !rob.io.flush.valid
-    oh := UIntToOH(a.io.brinfo.uop.br_tag, maxBrCount)
   }
-  // TimingB1Kill: next cycle's b1 masks from the ALUs' E-cycle resolutions (the values brinfos / brinfo_tag_ohs
-  // register). With the flag the masks are registered as such: the b1 broadcast starts at a flop instead of after the
-  // valid / mispredict AND and the 4-way OR, and register read uses the mispredict mask to precompute the AGU's kill.
+  // TimingB1Kill: next cycle's b1 masks from the ALUs' E-cycle resolutions (the values brinfos register). The masks
+  // are registered as such: the b1 broadcast starts at a flop instead of after the valid / mispredict AND and the
+  // 4-way OR, and register read uses the mispredict mask to precompute the AGU's kill.
   val b1_next_resolve    = (brinfos zip exe_units.alu_units).map { case (_, a) =>
     Mux(a.io.brinfo.valid && !rob.io.flush.valid, UIntToOH(a.io.brinfo.uop.br_tag, maxBrCount), 0.U) }.reduce(_|_)
   val b1_next_mispredict = (brinfos zip exe_units.alu_units).map { case (_, a) =>
     Mux(a.io.brinfo.valid && !rob.io.flush.valid && a.io.brinfo.mispredict, UIntToOH(a.io.brinfo.uop.br_tag, maxBrCount),
         0.U) }.reduce(_|_)
-  if (enableB1KillReg) {
-    b1.resolve_mask    := RegNext(b1_next_resolve, 0.U(maxBrCount.W))
-    b1.mispredict_mask := RegNext(b1_next_mispredict, 0.U(maxBrCount.W))
-  } else {
-  b1.resolve_mask    := (brinfos zip brinfo_tag_ohs).map { case (x, oh) => Mux(x.valid, oh, 0.U) }.reduce(_|_)
-  b1.mispredict_mask := (brinfos zip brinfo_tag_ohs).map { case (x, oh) => Mux(x.valid && x.mispredict, oh, 0.U) }.reduce(_|_)
-  }
+  b1.resolve_mask    := RegNext(b1_next_resolve, 0.U(maxBrCount.W))
+  b1.mispredict_mask := RegNext(b1_next_mispredict, 0.U(maxBrCount.W))
 
   // Find the oldest mispredict and use it to update indices
   var mispredict_val = false.B
@@ -338,16 +325,12 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // shifter / adder is shared behind the E-cycle (xe0, xr_fire) or b1 (early_fire) select
   def mispredictRedirect(b: BrResolutionInfo, f_pc: UInt, f_entry: boom.v5.ifu.FTQBundle,
                          f_ghist: GlobalHistory): (UInt, GlobalHistory) = {
-    if (enableRedirectSplit) {
-      val rc = Module(new RedirectCalc(mispredictRedirectLogic))
-      rc.io.b       := b
-      rc.io.f_pc    := f_pc
-      rc.io.f_entry := f_entry
-      rc.io.f_ghist := f_ghist
-      (rc.io.target, rc.io.ghist)
-    } else {
-      mispredictRedirectLogic(b, f_pc, f_entry, f_ghist)
-    }
+    val rc = Module(new RedirectCalc(mispredictRedirectLogic))
+    rc.io.b       := b
+    rc.io.f_pc    := f_pc
+    rc.io.f_entry := f_entry
+    rc.io.f_ghist := f_ghist
+    (rc.io.target, rc.io.ghist)
   }
 
   if (enableEarlyRedirect) {
@@ -391,8 +374,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       // TimingXrBranch: a valid non-SFB conditional branch's ALU mispredict is its resolved direction (pc_sel, from the
       // rs1 / rs2 compare) against its predicted one; the same value, without the JALR target add and next-PC compare
       // that the jump unit's brinfo.mispredict also carries (they sat in front of xr_fire, ~2 ns)
-      def xMisp(r: Int): Bool =
-        if (enableXrBranchOnly) (x_bi(r).pc_sel === PC_BRJMP) =/= x_bi(r).uop.taken else x_bi(r).mispredict
+      def xMisp(r: Int): Bool = (x_bi(r).pc_sel === PC_BRJMP) =/= x_bi(r).uop.taken
       val xe0 = x_val(0) && x_bi(0).valid && x_bi(0).uop.is_br && !x_bi(0).uop.is_sfb && xMisp(0)
       val xe1 = !xe0 && x_val(1) && x_bi(1).valid && x_bi(1).uop.is_br && !x_bi(1).uop.is_sfb && xMisp(1) &&
                 !(x_val(0) && x_bi(0).valid && x_bi(0).uop.is_jalr)
@@ -477,25 +459,23 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // TimingB1Kill: the LSU's incoming request valid from flops: the AGU's valid (register read's valid, an FU_MEM uop)
   // with its b1 kill precomputed in register read, in place of the AGU's IsKilledByBranch on the live b1 mask (the
   // registered brinfos -> b1 mask -> AND / OR-reduce -> LSU will_fire -> DTLB request -> STQ / LDQ chain). Same valid.
-  if (enableB1KillReg) {
-    val memRrdPorts: Seq[Int] = {
-      var rrd_idx = 0
-      val ports = scala.collection.mutable.ArrayBuffer[Int]()
-      for (i <- 0 until exe_units.length) {
-        if (exe_units(i).readsIrf) {
-          if (exe_units(i).hasMem) ports += rrd_idx
-          rrd_idx += 1
-        }
+  val memRrdPorts: Seq[Int] = {
+    var rrd_idx = 0
+    val ports = scala.collection.mutable.ArrayBuffer[Int]()
+    for (i <- 0 until exe_units.length) {
+      if (exe_units(i).readsIrf) {
+        if (exe_units(i).hasMem) ports += rrd_idx
+        rrd_idx += 1
       }
-      ports.toSeq
     }
-    require(memRrdPorts.length == memWidth && mem_units.forall(_.readsIrf))
-    for (i <- 0 until memWidth) {
-      val rp = memRrdPorts(i)
-      io.lsu.exe(i).req.valid := iregister_read.io.exe_reqs(rp).valid &&
-                                 iregister_read.io.exe_reqs(rp).bits.uop.fu_code_is(FU_MEM) &&
-                                 !iregister_read.io.exe_b1kill(rp)
-    }
+    ports.toSeq
+  }
+  require(memRrdPorts.length == memWidth && mem_units.forall(_.readsIrf))
+  for (i <- 0 until memWidth) {
+    val rp = memRrdPorts(i)
+    io.lsu.exe(i).req.valid := iregister_read.io.exe_reqs(rp).valid &&
+                               iregister_read.io.exe_reqs(rp).bits.uop.fu_code_is(FU_MEM) &&
+                               !iregister_read.io.exe_b1kill(rp)
   }
 
   //-------------------------------------------------------------
@@ -751,17 +731,15 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // This discrepency should be resolved elsewhere.
   // TimingDispatchKill: io.ifu.redirect_flush without its E-cycle term. Every branch of the redirect chain below sets
   // redirect_flush, so it is the OR of their conditions, which is this OR xr_fire (asserted after the chain).
-  val dis_late_kill = if (enableDisLateKill) xr_fire else false.B
+  val dis_late_kill = xr_fire
   val redirect_flush_early = RegNext(rob.io.flush.valid) || early_fire ||
     (brupdate.b2.mispredict && !xr_shadow && !b2_xr_done && !b2_early_done) ||
     ((rob.io.flush_frontend || brupdate.b1.mispredict_mask =/= 0.U) && !xr_shadow)
-  if (enableDisLateKill) {
-    assert(io.ifu.redirect_flush === (redirect_flush_early || xr_fire),
-      "[core] TimingDispatchKill: redirect_flush is not its early terms or xr_fire")
-  }
+  assert(io.ifu.redirect_flush === (redirect_flush_early || xr_fire),
+    "[core] TimingDispatchKill: redirect_flush is not its early terms or xr_fire")
   // TimingRedirectSplit: the stock b2 redirect's (target, ghist) from its own RedirectCalc as well (built outside the
   // when chain below, whose conditions would otherwise gate the instance's input connections)
-  val b2_split = if (enableRedirectSplit && enableEarlyRedirect) {
+  val b2_split = if (enableEarlyRedirect) {
     Some(mispredictRedirect(brupdate.b2, io.ifu.get_pc(1).pc, io.ifu.get_pc(1).entry, io.ifu.get_pc(1).ghist))
   } else None
   when (RegNext(rob.io.flush.valid)) {
@@ -1312,15 +1290,13 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       for (w <- 0 until exe_units.length) { if (exe_units(w).readsIrf) { if (has(exe_units(w))) ports += k; k += 1 } }
       ports.toSeq
     }
-    val tmaMulPorts = if (enableTimingIssFuMask) issPortsWith(_.hasMul) else (0 until exe_units.numIrfReaders)
-    val tmaDivPorts = if (enableTimingIssFuMask) issPortsWith(_.hasDiv) else (0 until exe_units.numIrfReaders)
-    if (enableTimingIssFuMask) {
-      for (i <- 0 until exe_units.numIrfReaders) {
-        if (!tmaMulPorts.contains(i)) assert(!(iss_valids(i) && iss_uops(i).fu_code_is(FU_MUL)),
-          "[core] TimingIssFuMask: an FU_MUL uop issued on a port without a multiplier")
-        if (!tmaDivPorts.contains(i)) assert(!(iss_valids(i) && iss_uops(i).fu_code_is(FU_DIV)),
-          "[core] TimingIssFuMask: an FU_DIV uop issued on a port without a divider")
-      }
+    val tmaMulPorts = issPortsWith(_.hasMul)
+    val tmaDivPorts = issPortsWith(_.hasDiv)
+    for (i <- 0 until exe_units.numIrfReaders) {
+      if (!tmaMulPorts.contains(i)) assert(!(iss_valids(i) && iss_uops(i).fu_code_is(FU_MUL)),
+        "[core] TimingIssFuMask: an FU_MUL uop issued on a port without a multiplier")
+      if (!tmaDivPorts.contains(i)) assert(!(iss_valids(i) && iss_uops(i).fu_code_is(FU_DIV)),
+        "[core] TimingIssFuMask: an FU_DIV uop issued on a port without a divider")
     }
     tma_ctr_issued_mul  := tma_ctr_issued_mul  + PopCount(VecInit(tmaMulPorts.map(i => iss_valids(i) && iss_uops(i).fu_code_is(FU_MUL))))
     tma_ctr_issued_div  := tma_ctr_issued_div  + PopCount(VecInit(tmaDivPorts.map(i => iss_valids(i) && iss_uops(i).fu_code_is(FU_DIV))))
@@ -1374,13 +1350,10 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     tma_ctr_mem_iq_empty          := tma_ctr_mem_iq_empty          + mem_iss_unit.io.event_empty
     // TimingIssFuMask: an SFB setter (is_sfb_br) is decoded FU_SFB (SfbPort3; else FU_JMP), so it issues only on the
     // ports whose unit has that FU; the other ports' terms (the mem IQ's among them) are always 0. Asserted.
-    val tmaSfbPorts = if (!enableTimingIssFuMask) (0 until exe_units.numIrfReaders)
-                      else if (enableSfbPort) issPortsWith(_.hasSfb) else issPortsWith(_.hasJmpUnit)
-    if (enableTimingIssFuMask) {
-      for (i <- 0 until exe_units.numIrfReaders) {
-        if (!tmaSfbPorts.contains(i)) assert(!(iss_valids(i) && iss_uops(i).is_sfb_br),
-          "[core] TimingIssFuMask: an SFB setter issued on a port without its FU")
-      }
+    val tmaSfbPorts = if (enableSfbPort) issPortsWith(_.hasSfb) else issPortsWith(_.hasJmpUnit)
+    for (i <- 0 until exe_units.numIrfReaders) {
+      if (!tmaSfbPorts.contains(i)) assert(!(iss_valids(i) && iss_uops(i).is_sfb_br),
+        "[core] TimingIssFuMask: an SFB setter issued on a port without its FU")
     }
     tma_ctr_sfb_opt_events        := tma_ctr_sfb_opt_events        + PopCount(VecInit(tmaSfbPorts.map(i => iss_valids(i) && iss_uops(i).is_sfb_br)))
 
@@ -1828,7 +1801,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
                       || dis_rocc_alloc_stall(w)
                       || brupdate.b1.mispredict_mask =/= 0.U
                       || brupdate.b2.mispredict
-                      || (if (enableDisLateKill) redirect_flush_early else io.ifu.redirect_flush)))
+                      || redirect_flush_early))
 
 
 
@@ -1976,16 +1949,12 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
        issue_units(iu_idx).io.dis_uops <> dispatcher.io.dis_uops(i)
        // TimingDispatchKill: the dispatcher's valid (dispatch.scala: lane w -> port w when the uop uses this queue)
        // before the E-cycle redirect kill, and that kill
-       if (enableDisLateKill || enableDisCand) {
-         require (issueParams(i).dispatchWidth == coreWidth,
-           "[core] TimingDispatchKill needs a lane-w -> port-w dispatcher (BasicDispatcher / RankAdmitDispatcher)")
-         for (w <- 0 until coreWidth) {
-           // TimingDispatchCand: the pre-hazard candidate (rename-2 valid); dis_fire_late gates the IQ's ends
-           issue_units(iu_idx).io.dis_early_valids(w) := (if (enableDisCand) dis_valids(w) else dis_fire_early(w)) &&
-             ((dis_uops(w).iq_type & issueParams(i).iqType.U) =/= 0.U)
-         }
-       } else {
-         issue_units(iu_idx).io.dis_early_valids := DontCare
+       require (issueParams(i).dispatchWidth == coreWidth,
+         "[core] TimingDispatchKill needs a lane-w -> port-w dispatcher (BasicDispatcher / RankAdmitDispatcher)")
+       for (w <- 0 until coreWidth) {
+         // TimingDispatchCand: the pre-hazard candidate (rename-2 valid); dis_fire_late gates the IQ's ends
+         issue_units(iu_idx).io.dis_early_valids(w) := dis_valids(w) &&
+           ((dis_uops(w).iq_type & issueParams(i).iqType.U) =/= 0.U)
        }
        issue_units(iu_idx).io.dis_late_kill := dis_late_kill
        issue_units(iu_idx).io.dis_fire_late := dis_fire
@@ -2058,7 +2027,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       // TimingFastWake (timing): a bypassable unit's fast-wakeup valid from the int IQ, formed beside its grants (the
       // issued uop's own fields from flops) instead of decoded from the one-hot-muxed iss_uops after the select; the
       // valid then reaches every IQ slot's wakeup compare (and the mem IQ's p*_now poison) ahead of the uop mux. Equal.
-      if (enableTimingFastWake && exe_units(i).bypassable) {
+      if (exe_units(i).bypassable) {
         require(exe_units(i).readsIrf && !exe_units(i).hasMem && !exe_units(i).hasStd,
           "TimingFastWake: a bypassable unit must be an int IQ port")
         fast_wakeup.valid := int_iss_unit.io.iss_fast_wake(intIqPortOf(i))
@@ -2517,24 +2486,21 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // a branch resolves in one b1 only, so the bits register read clears are never mispredicted next cycle). Same valid.
   // The LSU's own IsKilledByBranch(brupdate, sd.bits.uop) on the updated mask is dead logic (GetNewUopAndBrMask
   // cleared every resolved bit, the mispredicted ones included); see the lsu.scala TimingStdWake terms.
-  if (enableTimingStdWake) {
-    require(enableB1KillReg, "TimingStdWake reads register read's exe_b1kill (WithBoomTimingB1Kill)")
-    var rrd_idx = 0
-    var k = 0
-    for (w <- 0 until exe_units.length) {
-      if (exe_units(w).readsIrf) {
-        if (exe_units(w).hasStd) {
-          val rq = iregister_read.io.exe_reqs(rrd_idx)
-          io.lsu.int_stdata(k).valid := rq.valid && !iregister_read.io.exe_b1kill(rrd_idx) && !RegNext(rob.io.flush.valid)
-          assert(io.lsu.int_stdata(k).valid === exe_units.std_units(k).io.std_out.valid,
-            "[core] TimingStdWake: the store-data valid differs from the store-data unit's")
-          k += 1
-        }
-        rrd_idx += 1
+  var rrd_idx = 0
+  var k = 0
+  for (w <- 0 until exe_units.length) {
+    if (exe_units(w).readsIrf) {
+      if (exe_units(w).hasStd) {
+        val rq = iregister_read.io.exe_reqs(rrd_idx)
+        io.lsu.int_stdata(k).valid := rq.valid && !iregister_read.io.exe_b1kill(rrd_idx) && !RegNext(rob.io.flush.valid)
+        assert(io.lsu.int_stdata(k).valid === exe_units.std_units(k).io.std_out.valid,
+          "[core] TimingStdWake: the store-data valid differs from the store-data unit's")
+        k += 1
       }
+      rrd_idx += 1
     }
-    require(k == numStdPorts)
   }
+  require(k == numStdPorts)
 
   //-------------------------------------------------------------
   //-------------------------------------------------------------

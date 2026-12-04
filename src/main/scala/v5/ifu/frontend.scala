@@ -494,22 +494,20 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   when (RegNext(reset.asBool) && !reset.asBool) {
     s0_valid   := true.B
     s0_vpc     := io_reset_vector
-    if (enableTimingS0NextBank) { s0_nb := nb40(io_reset_vector) }
+    s0_nb      := nb40(io_reset_vector)
     s0_ghist   := (0.U).asTypeOf(new GlobalHistory)
     s0_tsrc    := BSRC_C
   }
 
   icache.io.req.valid     := s0_valid
   icache.io.req.bits.addr := s0_vpc
-  icache.io.req_nb        := s0_nb // TimingS0NextBank (read only with the flag)
+  icache.io.req_nb        := s0_nb // TimingS0NextBank
 
   bpd.io.f0_req.valid      := s0_valid
   bpd.io.f0_req.bits.pc    := s0_vpc
   bpd.io.f0_req.bits.ghist := s0_ghist
-  bpd.io.f0_nb             := s0_nb // TimingS0NextBank (read only with the flag)
-  if (enableTimingS0NextBank) {
-    assert(!s0_valid || s0_nb === nextBank(s0_vpc), "[frontend] TimingS0NextBank: s0_nb is not nextBank(s0_vpc)")
-  }
+  bpd.io.f0_nb             := s0_nb // TimingS0NextBank
+  assert(!s0_valid || s0_nb === nextBank(s0_vpc), "[frontend] TimingS0NextBank: s0_nb is not nextBank(s0_vpc)")
 
   // --------------------------------------------------------
   // **** ICache Access (F1) ****
@@ -546,7 +544,6 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     (s1_bpd_resp.preds(i).is_jal ||
       (s1_bpd_resp.preds(i).is_br && s1_bpd_resp.preds(i).taken))
   }
-  val f1_redirect_idx = PriorityEncoder(f1_redirects)
   val f1_do_redirect = f1_redirects.reduce(_||_) && useBPD.B
   val f1_targs = s1_bpd_resp.preds.map(_.predicted_pc.bits)
   // EarlyPredict: a BTB-predicted call / return at f1 (the call/ret bits come only from a BTB hit). A return takes its
@@ -557,9 +554,8 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   val f1_red_vec = VecInit(f1_redirects).asUInt
   val f1_red_pre = (MaskUpper(f1_red_vec) << 1)(fetchWidth-1, 0) // a redirect in an older slot
   val f1_red_oh  = f1_red_vec & ~f1_red_pre                      // firstOH(f1_red_vec)
-  def f1Sel(f: BranchPrediction => Bool): Bool =
-    if (enableTimingF1GhistOH) Mux1H(f1_red_oh, s1_bpd_resp.preds.map(f)) else f(s1_bpd_resp.preds(f1_redirect_idx))
-  def f1SelU(v: Seq[UInt]): UInt = if (enableTimingF1GhistOH) Mux1H(f1_red_oh, v) else v(f1_redirect_idx)
+  def f1Sel(f: BranchPrediction => Bool): Bool = Mux1H(f1_red_oh, s1_bpd_resp.preds.map(f))
+  def f1SelU(v: Seq[UInt]): UInt = Mux1H(f1_red_oh, v)
   val f1_is_call = enableEarlyRAS.B && f1_do_redirect && f1Sel(_.is_call)
   val f1_is_ret  = enableEarlyRAS.B && f1_do_redirect && f1Sel(_.is_ret)
   ras.io.f1_read_idx := s1_ghist.ras_idx
@@ -571,20 +567,12 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
                             Mux(f1_is_ret, nb40(ras.io.f1_read_addr), f1SelU(f1_targs.map(nb40(_)))),
                             nb40(nextFetch(s1_vpc)))
 
-  val f1_predicted_ghist = if (enableTimingF1GhistOH) s1_ghist.updateOH( // TimingF1GhistOH
+  val f1_predicted_ghist = s1_ghist.updateOH( // TimingF1GhistOH
     s1_bpd_resp.preds.map(p => p.is_br && p.predicted_pc.valid).asUInt & f1_mask,
     f1Sel(_.taken) && f1_do_redirect,
     f1Sel(_.is_br),
     f1_red_oh,
     ~f1_red_pre,
-    f1_do_redirect,
-    s1_vpc,
-    f1_is_call,
-    f1_is_ret) else s1_ghist.update(
-    s1_bpd_resp.preds.map(p => p.is_br && p.predicted_pc.valid).asUInt & f1_mask,
-    s1_bpd_resp.preds(f1_redirect_idx).taken && f1_do_redirect,
-    s1_bpd_resp.preds(f1_redirect_idx).is_br,
-    f1_redirect_idx,
     f1_do_redirect,
     s1_vpc,
     f1_is_call,
@@ -605,11 +593,8 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     }
     (0 until fetchWidth).map(i => Mux(p4(i), ra(i, true), ra(i, false)))
   }
-  ras.io.spec_write(0).bits.addr := (if (enableTimingRasPushOH) {
+  ras.io.spec_write(0).bits.addr :=
     Mux1H(f1_red_oh, rasPushAddrs(s1_vpc, s1_bpd_resp.preds.map(_.npc_plus4))) // f1_red_oh: PriorityEncoderOH(f1_redirects)
-  } else {
-    bankAlign(s1_vpc) + (f1_redirect_idx << 1) + Mux(s1_bpd_resp.preds(f1_redirect_idx).npc_plus4, 4.U, 2.U)
-  })
 
   // L0FetchCache: an L0 hit is taken only with an ITLB hit (see s1_l0_lookup), so this term never lets an access past a
   // TLB miss. Mappings change with sfence.vma AND with satp writes (Bare <-> Sv39, new root / ASID): the L0 is flushed
@@ -618,10 +603,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     // Stop fetching on fault
     s0_valid     := s1_l0_hit_s0 || !(s1_tlb_resp.ae.inst || s1_tlb_resp.pf.inst)
     s0_tsrc      := BSRC_1
-    if (enableTimingS0F1Last) { s0_f1_take := true.B } else {
-      s0_vpc     := f1_predicted_target
-      if (enableTimingS0NextBank) { s0_nb := f1_predicted_nb }
-    }
+    s0_f1_take   := true.B // TimingS0F1Last
     s0_ghist     := f1_predicted_ghist
     s0_is_replay := false.B
   }
@@ -669,12 +651,11 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   val f2_mask = fetchMask(s2_vpc) & s2_cross_mask
   // TimingS0NextBank: the fall-throughs (and their nextBank) registered from s1 (s2_vpc is s1_vpc registered), so no
   // adder follows the f2 decision (Genus shared one adder between the f1 and f2 fall-throughs behind the s0 select)
-  val s2_nb1_r  = if (enableTimingS0NextBank) RegNext(bankAlign(s1_vpc) + bankBytes.U) else 0.U  // nextBank(s2_vpc)
-  val s2_ff_r   = if (enableTimingS0NextBank) RegNext(nextFetch(s1_vpc)) else 0.U               // nextFetch(s2_vpc)
-  val s2_nb2_r  = if (enableTimingS0NextBank) RegNext(bankAlign(s1_vpc) + (2*bankBytes).U) else 0.U
-  val s2_ffnb_r = if (enableTimingS0NextBank) RegNext(nextFetch(s1_vpc) + bankBytes.U) else 0.U
-  val f2_fallthrough = if (enableTimingS0NextBank) Mux(s2_cross_failed, s2_nb1_r, s2_ff_r)
-                       else Mux(s2_cross_failed, bankAlign(s2_vpc) + bankBytes.U, nextFetch(s2_vpc))
+  val s2_nb1_r  = RegNext(bankAlign(s1_vpc) + bankBytes.U)  // nextBank(s2_vpc)
+  val s2_ff_r   = RegNext(nextFetch(s1_vpc))               // nextFetch(s2_vpc)
+  val s2_nb2_r  = RegNext(bankAlign(s1_vpc) + (2*bankBytes).U)
+  val s2_ffnb_r = RegNext(nextFetch(s1_vpc) + bankBytes.U)
+  val f2_fallthrough = Mux(s2_cross_failed, s2_nb1_r, s2_ff_r)
   val f2_redirects = (0 until fetchWidth) map { i =>
     s2_valid && f2_mask(i) && f2_bpd_resp.preds(i).predicted_pc.valid &&
     (f2_bpd_resp.preds(i).is_jal ||
@@ -721,7 +702,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // history as update() leaves it for that candidate (the 128-bit compare is shared per bank-0 shift length). The f2
   // first redirect, one-hot, only selects a candidate's result: no priority encode -> target mux / history update ->
   // 40- / 128-bit compare behind it. Same decision as (s1_vpc === f2_predicted_target) && !f2_correct_f1_ghist.
-  val f2_succ_ok = if (enableTimingF2CheckEq && useBPD && nBanks == 2) {
+  val f2_succ_ok = if (useBPD && nBanks == 2) {
     val gh   = s2_ghist
     val L    = globalHistoryLength
     val nSub = gh.nGHistSubBanks
@@ -770,7 +751,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
         (s2_valid && icache.io.resp.valid && !f3_ready_s0)) { // L0RegEntry: f3_ready_s0
     s0_valid := (!s2_tlb_resp.ae.inst && !s2_tlb_resp.pf.inst) || s2_is_replay || s2_tlb_miss
     s0_vpc   := s2_vpc
-    if (enableTimingS0NextBank) { s0_nb := s2_nb1_r }
+    s0_nb    := s2_nb1_r
     s0_f1_take := false.B // TimingS0F1Last
     s0_is_replay := s2_valid && icache.io.resp.valid
     // When this is not a replay (it queried the BPDs, we should use f3 resp in the replaying s1)
@@ -794,7 +775,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
 
       s0_valid     := !((s2_tlb_resp.ae.inst || s2_tlb_resp.pf.inst) && !s2_is_replay)
       s0_vpc       := f2_predicted_target
-      if (enableTimingS0NextBank) { s0_nb := f2_predicted_nb }
+      s0_nb        := f2_predicted_nb
       s0_f1_take   := false.B // TimingS0F1Last
       s0_is_replay := false.B
       s0_ghist     := f2_predicted_ghist
@@ -812,7 +793,6 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   val f3_clear = WireInit(false.B)
   // F3RedirectReg (timing): an F3 redirect decided last cycle steers s0 this cycle (set after the F3 redirect block);
   // l0_fix_now: the L0 block's late JALR fix this cycle (it overrides such a redirect)
-  val f3RedirectReg = enableF3RedirectReg
   // TimingF3CheckLate (timing): f3r_pot is the registered "the F3 packet left, its successor is to be checked"; f3r_valid
   // (the redirect and its kill of F3 / s2 / s1) is f3r_pot gated by the successor compare, run this cycle on flops.
   // Without the flag f3r_valid is the register itself, set from F3's compare as before.
@@ -850,8 +830,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   ras.io.read_idx := ras_read_idx
   when (f3.io.enq.fire) {
     ras_read_idx := f3.io.enq.bits.ghist.ras_idx
-    // TimingRasReadF3: the RAS reads this register in F3 instead (ras.scala)
-    if (!enableRasReadF3) { ras.io.read_idx := f3.io.enq.bits.ghist.ras_idx }
+    // TimingRasReadF3: the RAS reads this register in F3 (ras.scala)
   }
 
 
@@ -884,7 +863,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // packet's first-cycle response (f2view) then flows out instead of being stored; it is never read again: from the
   // next cycle F3 takes the full f3 response (refresh, then l0_hold), and the queue is empty when the next packet's
   // first cycle arrives in both cases. Its ~1k-bit write enable and its enqueue fire (bpd f3_fire) lose the TAGE term.
-  f3_bpd_resp.io.deq.ready := (if (enableTimingL0MisFanout) f4_enq_ready else f4_ready)
+  f3_bpd_resp.io.deq.ready := f4_enq_ready
 
   // The BPD response F3 uses. L0FetchCache: an L0-path packet still in F3 the cycle after its first (it did not leave)
   // takes the full f3 response then (and keeps it while it waits), so it continues exactly as an L1-path packet.
@@ -1009,27 +988,25 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
           f3_fetch_bundle.edge_inst(b) := false.B
         }
         valid := true.B
-        if (enableTimingF3MaskFast) {
-          // the slot's instruction as the nr chain's half state selects it (bank 1: its own decoder for the
-          // half-crossing form, the stock one sits behind bank_prev_is_half)
-          val nr_sigs = Wire(new BranchDecodeSignals)
-          if (b > 0) {
-            val nr_inst0b = Cat(bank_data(15,0), last_inst)
-            val nr_dec0b  = Module(new BranchDecode)
-            nr_dec0b.io.inst := ExpandRVC(nr_inst0b)
-            nr_dec0b.io.pc   := pc0
-            nr_insts(w) := Mux(nr_prev_is_half, Mux(f3_bank_mask(b-1), nr_inst0b, inst0), inst1)
-            nr_sigs     := Mux(nr_prev_is_half, Mux(f3_bank_mask(b-1), nr_dec0b.io.out, bpd_decoder0.io.out),
-                               bpd_decoder1.io.out)
-          } else {
-            nr_insts(w) := Mux(nr_prev_is_half, inst0, inst1)
-            nr_sigs     := Mux(nr_prev_is_half, bpd_decoder0.io.out, bpd_decoder1.io.out)
-          }
-          nr_mask(w) := f3.io.deq.valid && f3_imemresp.mask(i)
-          f3_static_nr(i) := nr_mask(w)
-          f3_cfi_nr(i) := nr_mask(w) && (nr_sigs.cfi_type === CFI_JAL || nr_sigs.cfi_type === CFI_JALR ||
-            (nr_sigs.cfi_type === CFI_BR && f3_bpd.preds(i).taken && useBPD.B))
+        // the slot's instruction as the nr chain's half state selects it (bank 1: its own decoder for the
+        // half-crossing form, the stock one sits behind bank_prev_is_half)
+        val nr_sigs = Wire(new BranchDecodeSignals)
+        if (b > 0) {
+          val nr_inst0b = Cat(bank_data(15,0), last_inst)
+          val nr_dec0b  = Module(new BranchDecode)
+          nr_dec0b.io.inst := ExpandRVC(nr_inst0b)
+          nr_dec0b.io.pc   := pc0
+          nr_insts(w) := Mux(nr_prev_is_half, Mux(f3_bank_mask(b-1), nr_inst0b, inst0), inst1)
+          nr_sigs     := Mux(nr_prev_is_half, Mux(f3_bank_mask(b-1), nr_dec0b.io.out, bpd_decoder0.io.out),
+                             bpd_decoder1.io.out)
+        } else {
+          nr_insts(w) := Mux(nr_prev_is_half, inst0, inst1)
+          nr_sigs     := Mux(nr_prev_is_half, bpd_decoder0.io.out, bpd_decoder1.io.out)
         }
+        nr_mask(w) := f3.io.deq.valid && f3_imemresp.mask(i)
+        f3_static_nr(i) := nr_mask(w)
+        f3_cfi_nr(i) := nr_mask(w) && (nr_sigs.cfi_type === CFI_JAL || nr_sigs.cfi_type === CFI_JALR ||
+          (nr_sigs.cfi_type === CFI_BR && f3_bpd.preds(i).taken && useBPD.B))
       } else {
         val inst = Wire(UInt(32.W))
         val exp_inst = ExpandRVC(inst)
@@ -1055,18 +1032,16 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
           inst  := bank_data(w*16+32-1,w*16)
           valid := !(bank_mask(w-1) && !isRVC(bank_insts(w-1)))
         }
-        if (enableTimingF3MaskFast) {
-          // the same validity on the nr chain (no redirect term)
-          val nr_valid = if (w == 1) nr_prev_is_half || !(nr_mask(0) && !isRVC(nr_insts(0)))
-                         else if (w == bankWidth - 1) !((nr_mask(w-1) && !isRVC(nr_insts(w-1))) || !isRVC(inst))
-                         else !(nr_mask(w-1) && !isRVC(nr_insts(w-1)))
-          nr_insts(w) := inst
-          nr_mask(w)  := f3.io.deq.valid && f3_imemresp.mask(i) && nr_valid
-          f3_static_nr(i) := nr_mask(w)
-          f3_cfi_nr(i) := nr_mask(w) && (bpd_decoder.io.out.cfi_type === CFI_JAL ||
-            bpd_decoder.io.out.cfi_type === CFI_JALR ||
-            (bpd_decoder.io.out.cfi_type === CFI_BR && f3_bpd.preds(i).taken && useBPD.B))
-        }
+        // the same validity on the nr chain (no redirect term)
+        val nr_valid = if (w == 1) nr_prev_is_half || !(nr_mask(0) && !isRVC(nr_insts(0)))
+                       else if (w == bankWidth - 1) !((nr_mask(w-1) && !isRVC(nr_insts(w-1))) || !isRVC(inst))
+                       else !(nr_mask(w-1) && !isRVC(nr_insts(w-1)))
+        nr_insts(w) := inst
+        nr_mask(w)  := f3.io.deq.valid && f3_imemresp.mask(i) && nr_valid
+        f3_static_nr(i) := nr_mask(w)
+        f3_cfi_nr(i) := nr_mask(w) && (bpd_decoder.io.out.cfi_type === CFI_JAL ||
+          bpd_decoder.io.out.cfi_type === CFI_JALR ||
+          (bpd_decoder.io.out.cfi_type === CFI_BR && f3_bpd.preds(i).taken && useBPD.B))
       }
 
       f3_is_rvc(i) := isRVC(bank_insts(w))
@@ -1132,11 +1107,9 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
       redirect_found = redirect_found || f3_redirects(i)
     }
     last_inst = bank_insts(bankWidth-1)(15,0)
-    if (enableTimingF3MaskFast) {
-      nr_prev_is_half = Mux(f3_bank_mask(b),
-        (!(nr_mask(bankWidth-2) && !isRVC(nr_insts(bankWidth-2))) && !isRVC(last_inst)),
-        nr_prev_is_half)
-    }
+    nr_prev_is_half = Mux(f3_bank_mask(b),
+      (!(nr_mask(bankWidth-2) && !isRVC(nr_insts(bankWidth-2))) && !isRVC(last_inst)),
+      nr_prev_is_half)
     bank_prev_is_half = Mux(f3_bank_mask(b),
       (!(bank_mask(bankWidth-2) && !isRVC(bank_insts(bankWidth-2))) && !isRVC(last_inst)),
       bank_prev_is_half)
@@ -1146,10 +1119,8 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   }
 
   // TimingF3MaskFast: the slot mask from the nr chain and the first CFI's prefix (the last connection wins)
-  if (enableTimingF3MaskFast) {
-    val cfi_before = (MaskUpper(f3_cfi_nr.asUInt) << 1)(fetchWidth-1, 0)
-    for (i <- 0 until fetchWidth) { f3_mask(i) := f3_static_nr(i) && !cfi_before(i) }
-  }
+  val cfi_before = (MaskUpper(f3_cfi_nr.asUInt) << 1)(fetchWidth-1, 0)
+  for (i <- 0 until fetchWidth) { f3_mask(i) := f3_static_nr(i) && !cfi_before(i) }
 
   f3_fetch_bundle.cfi_type      := f3_cfi_types(f3_fetch_bundle.cfi_idx.bits)
   f3_fetch_bundle.cfi_is_call   := f3_call_mask(f3_fetch_bundle.cfi_idx.bits)
@@ -1193,17 +1164,12 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // for the full f3 response (the L0 block's refresh), so every packet leaves F3 with TAGE's directions. It ends in
   // registers only: the F3 / F4 queue controls, the RAS push, F3's prev-half state and the BTB-correction queue.
   if (l0RegEntryOn) {
-    if (enableTimingL0MisFanout) {
-      // TimingL0MisFanout (timing): the same check, formed in the predictor per bank before its f2 bank swap. The
-      // packet terms (an L0 packet's first F3 cycle: flops) gate the branch mask (F3 predecode), so only !f3_clear
-      // follows the compare.
-      bpd.io.l0_chk_taken.get := f1r_taken.asUInt
-      bpd.io.l0_chk_mask.get  := Mux(f3.io.deq.valid && f3.io.deq.bits.l0 && f3_first, f3_br_mask.asUInt, 0.U)
-      l0_mis := bpd.io.l0_chk_mis.get && !f3_clear
-    } else {
-      l0_mis := f3.io.deq.valid && f3.io.deq.bits.l0 && f3_first && !f3_clear &&
-        ((VecInit(bpd.io.resp.f2.preds.map(_.taken)).asUInt ^ f1r_taken.asUInt) & f3_br_mask.asUInt).orR
-    }
+    // TimingL0MisFanout (timing): the same check, formed in the predictor per bank before its f2 bank swap. The
+    // packet terms (an L0 packet's first F3 cycle: flops) gate the branch mask (F3 predecode), so only !f3_clear
+    // follows the compare.
+    bpd.io.l0_chk_taken.get := f1r_taken.asUInt
+    bpd.io.l0_chk_mask.get  := Mux(f3.io.deq.valid && f3.io.deq.bits.l0 && f3_first, f3_br_mask.asUInt, 0.U)
+    l0_mis := bpd.io.l0_chk_mis.get && !f3_clear
   }
 
   f3_fetch_bundle.ras_top := ras.io.read_addr
@@ -1233,11 +1199,8 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
 
 
   ras.io.write_valid := false.B
-  ras.io.write_addr  := (if (enableTimingRasPushOH) { // TimingRasPushOH: as the f1 push, from the F3 packet's flops
+  ras.io.write_addr  := // TimingRasPushOH: as the f1 push, from the F3 packet's flops
     Mux1H(firstOH(f3_redirects.asUInt), rasPushAddrs(f3_aligned_pc, f3_npc_plus4_mask))
-  } else {
-    f3_aligned_pc + (f3_fetch_bundle.cfi_idx.bits << 1) + Mux(f3_fetch_bundle.cfi_npc_plus4, 4.U, 2.U)
-  })
   ras.io.write_idx   := WrapInc(f3_fetch_bundle.ghist.ras_idx, nRasEntries)
 
 
@@ -1248,7 +1211,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // TAGE's check of an L0 packet's first F3 cycle (l0_mis) reached every RAS / early-RAS entry through this push. A
   // held packet pushes again from its f3 prediction next cycle (the same entry and address if its call is still its
   // first CFI); a push that its f3 prediction drops sits above the top and is overwritten by the next push.
-  val f3_push_ready = if (enableTimingRasPushNoHold && l0RegEntryOn) f4_enq_ready else f4_ready
+  val f3_push_ready = if (l0RegEntryOn) f4_enq_ready else f4_ready
   when (f3.io.deq.valid && f3_push_ready) {
     when (f3_fetch_bundle.cfi_is_call && f3_fetch_bundle.cfi_idx.valid) {
       ras.io.write_valid := true.B
@@ -1273,20 +1236,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     } .elsewhen (( s2_valid &&  (s2_vpc =/= f3_predicted_target || f3_correct_f2_ghist)) ||
           (!s2_valid &&  s1_valid && (s1_vpc =/= f3_predicted_target || f3_correct_f1_ghist)) ||
           (!s2_valid && !s1_valid)) {
-      if (f3RedirectReg) {
-        f3_redirect_now := true.B
-      } else {
-        f2_clear := true.B
-        f1_clear := true.B
-
-        s0_valid     := !(f3_fetch_bundle.xcpt_pf_if || f3_fetch_bundle.xcpt_ae_if)
-        s0_vpc       := f3_predicted_target
-        if (enableTimingS0NextBank) { s0_nb := nb40(f3_predicted_target) }
-        s0_f1_take   := false.B // TimingS0F1Last
-        s0_is_replay := false.B
-        s0_ghist     := f3_predicted_ghist
-        s0_tsrc      := BSRC_3
-      }
+      f3_redirect_now := true.B
 
       f3_fetch_bundle.fsrc := BSRC_3
     }
@@ -1297,44 +1247,42 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // l0_mis decides again next cycle) and steers s0 the cycle after. The packet that moved into F3 behind it, s2 and s1
   // die, as with the L0 block's late JALR fix, which (like a core redirect / sfence) overrides it. The F3 predecode,
   // first-taken, global-history update and compare chain no longer reaches the s0 next-PC select.
-  if (f3RedirectReg) {
-    val f3r_s0_valid = RegNext(!(f3_fetch_bundle.xcpt_pf_if || f3_fetch_bundle.xcpt_ae_if))
-    val f3r_target   = RegNext(f3_predicted_target)
-    val f3r_ghist    = RegNext(f3_predicted_ghist)
-    if (enableTimingF3CheckLate) {
-      // TimingF3CheckLate: the packet's leaving and the successor operands F3 compared (s2 / s1 valid, vpc, history) are
-      // registered with its predicted target and history, and the same compare runs now on flops. The redirect, its
-      // kills and every other f3r_valid consumer act in the same cycle as before; only the compare is behind the
-      // register. (TimingGHistNoFixup's argument makes the two "successor matches" branches no-ops.)
-      f3r_pot := f3_redirect_ok && f3.io.deq.fire && !f3_clear
-      val r_s2_valid = RegNext(s2_valid)
-      val r_s2_vpc   = RegNext(s2_vpc)
-      val r_s2_ghist = RegNext(s2_ghist)
-      val r_s1_valid = RegNext(s1_valid)
-      val r_s1_vpc   = RegNext(s1_vpc)
-      val r_s1_ghist = RegNext(s1_ghist)
-      val r_fix_f2   = ghDiff(r_s2_ghist, f3r_ghist) && enableGHistStallRepair.B
-      val r_fix_f1   = ghDiff(r_s1_ghist, f3r_ghist) && enableGHistStallRepair.B
-      f3r_valid := f3r_pot && (
-        ( r_s2_valid && (r_s2_vpc =/= f3r_target || r_fix_f2)) ||
-        (!r_s2_valid &&  r_s1_valid && (r_s1_vpc =/= f3r_target || r_fix_f1)) ||
-        (!r_s2_valid && !r_s1_valid))
-    } else {
-      f3r_pot := f3_redirect_now && f3.io.deq.fire && !f3_clear
-    }
-    when (f3r_valid) {
-      s0_valid     := f3r_s0_valid
-      s0_vpc       := f3r_target
-      if (enableTimingS0NextBank) { s0_nb := nb40(f3r_target) }
-      s0_f1_take   := false.B // TimingS0F1Last
-      s0_is_replay := false.B
-      s0_ghist     := f3r_ghist
-      s0_tsrc      := BSRC_3
-      f1_clear     := true.B
-      f2_clear     := true.B
-      f3_clear     := true.B
-      ras.io.write_valid := false.B // the dying F3 packet's call push
-    }
+  val f3r_s0_valid = RegNext(!(f3_fetch_bundle.xcpt_pf_if || f3_fetch_bundle.xcpt_ae_if))
+  val f3r_target   = RegNext(f3_predicted_target)
+  val f3r_ghist    = RegNext(f3_predicted_ghist)
+  if (enableTimingF3CheckLate) {
+    // TimingF3CheckLate: the packet's leaving and the successor operands F3 compared (s2 / s1 valid, vpc, history) are
+    // registered with its predicted target and history, and the same compare runs now on flops. The redirect, its
+    // kills and every other f3r_valid consumer act in the same cycle as before; only the compare is behind the
+    // register. (TimingGHistNoFixup's argument makes the two "successor matches" branches no-ops.)
+    f3r_pot := f3_redirect_ok && f3.io.deq.fire && !f3_clear
+    val r_s2_valid = RegNext(s2_valid)
+    val r_s2_vpc   = RegNext(s2_vpc)
+    val r_s2_ghist = RegNext(s2_ghist)
+    val r_s1_valid = RegNext(s1_valid)
+    val r_s1_vpc   = RegNext(s1_vpc)
+    val r_s1_ghist = RegNext(s1_ghist)
+    val r_fix_f2   = ghDiff(r_s2_ghist, f3r_ghist) && enableGHistStallRepair.B
+    val r_fix_f1   = ghDiff(r_s1_ghist, f3r_ghist) && enableGHistStallRepair.B
+    f3r_valid := f3r_pot && (
+      ( r_s2_valid && (r_s2_vpc =/= f3r_target || r_fix_f2)) ||
+      (!r_s2_valid &&  r_s1_valid && (r_s1_vpc =/= f3r_target || r_fix_f1)) ||
+      (!r_s2_valid && !r_s1_valid))
+  } else {
+    f3r_pot := f3_redirect_now && f3.io.deq.fire && !f3_clear
+  }
+  when (f3r_valid) {
+    s0_valid     := f3r_s0_valid
+    s0_vpc       := f3r_target
+    s0_nb        := nb40(f3r_target)
+    s0_f1_take   := false.B // TimingS0F1Last
+    s0_is_replay := false.B
+    s0_ghist     := f3r_ghist
+    s0_tsrc      := BSRC_3
+    f1_clear     := true.B
+    f2_clear     := true.B
+    f3_clear     := true.B
+    ras.io.write_valid := false.B // the dying F3 packet's call push
   }
 
   // When f3 finds a btb mispredict, queue up a bpd correction update
@@ -1342,7 +1290,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // L0FetchCache: not for an L0-path packet leaving in its first F3 cycle (no meta yet; its commit update still trains)
   // TimingL0MisFanout (timing): F3's dequeue without the L0 hold: l0_mis holds only an L0 packet in its first F3 cycle
   // (l0_late), which never enqueues here
-  f4_btb_corrections.io.enq.valid := (if (enableTimingL0MisFanout) f3.io.deq.valid && f4_enq_ready else f3.io.deq.fire) &&
+  f4_btb_corrections.io.enq.valid := f3.io.deq.valid && f4_enq_ready &&
                                      f3_btb_mispredicts.reduce(_||_) && enableBTBFastRepair.B &&
                                      !f3_fetch_bundle.l0_late
   f4_btb_corrections.io.enq.bits  := DontCare
@@ -1411,13 +1359,10 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
      )
   })
   val f4_sfb_valid = f4_sfbs.reduce(_||_) && f4.io.deq.valid
-  val f4_sfb_idx   = PriorityEncoder(f4_sfbs)
   // TimingF3MaskFast: the first SFB as a one-hot (prefix OR) and its shadow mask by an AND-OR select (same choice;
   // both are read only with f4_sfb_valid)
-  val f4_sfb_oh    = if (enableTimingF3MaskFast) { val v = f4_sfbs.asUInt; v & ~((MaskUpper(v) << 1)(fetchWidth-1, 0)) }
-                     else UIntToOH(f4_sfb_idx, fetchWidth)
-  val f4_sfb_mask  = if (enableTimingF3MaskFast) Mux1H(f4_sfb_oh, f4.io.deq.bits.sfb_masks)
-                     else f4.io.deq.bits.sfb_masks(f4_sfb_idx)
+  val f4_sfb_oh    = { val v = f4_sfbs.asUInt; v & ~((MaskUpper(v) << 1)(fetchWidth-1, 0)) }
+  val f4_sfb_mask  = Mux1H(f4_sfb_oh, f4.io.deq.bits.sfb_masks)
   // TimingSfbLate (timing): the same SFB choice with F3's terms last. F3's end-half state (bank_prev_is_half, the end of
   // F3's predecode chain; a candidate whose destination offset is 0 needs it low) and its successor terms (shadowable
   // mask, f4_next_valid; a candidate whose shadow reaches the next packet needs them) entered every candidate's term in
@@ -1428,34 +1373,32 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // The outputs are asserted equal to the stock select's.
   val sfbl_oh = WireInit(0.U(fetchWidth.W))     // the chosen SFB, one-hot (fb sfbs)
   val sfbl_m  = WireInit(0.U((2*fetchWidth).W)) // its shadow (low half: this packet, high half: the next one)
-  if (enableTimingSfbLate) {
-    val q     = f4.io.deq.bits
-    // every term of f4_sfbs but F3's: the in-packet shadow check, not F4's taken CFI, the destination-offset-32 rule
-    val cand  = VecInit((0 until fetchWidth).map { i =>
-      enableSFBOpt.B && (~f4_shadowable_masks(i) === 0.U) && q.sfbs(i) &&
-      !(q.cfi_idx.valid && q.cfi_idx.bits === i.U) && (q.sfb_dests(i) =/= fetchBytes.U || !q.end_half.valid)
-    }).asUInt
-    val d0    = VecInit((0 until fetchWidth).map(i => q.sfb_dests(i) === 0.U)).asUInt
-    val reach = VecInit((0 until fetchWidth).map(i => q.sfb_masks(i)(2*fetchWidth-1, fetchWidth).orR)).asUInt
-    def selM(oh: UInt): UInt = (0 until fetchWidth).map(i => Mux(oh(i), q.sfb_masks(i), 0.U)).reduce(_|_)
-    val f3sm  = f4.io.enq.bits.shadowable_mask.asUInt
-    // for F3's end-half state eh: (one-hot choice, its shadow)
-    def choice(eh: Boolean): (UInt, UInt) = {
-      val c   = if (eh) cand & ~d0 else cand
-      val n   = c & ~reach                // no F3 term
-      val r   = c & reach                 // at most one bit
-      val nOH = firstOH(n)
-      val rM  = selM(r)
-      val rOk = f4_next_valid && ((rM(2*fetchWidth-1, fetchWidth) & ~f3sm) === 0.U)
-      (Mux(n.orR, nOH, Mux(rOk, r, 0.U)), Mux(n.orR, selM(nOH), Mux(rOk, rM, 0.U)))
-    }
-    val (oh0, m0) = choice(false)
-    val (oh1, m1) = choice(true)
-    sfbl_oh := Mux(bank_prev_is_half, oh1, oh0) & Fill(fetchWidth, f4.io.deq.valid)
-    sfbl_m  := Mux(bank_prev_is_half, m1, m0) & Fill(2*fetchWidth, f4.io.deq.valid)
-    assert(sfbl_oh === Mux(f4_sfb_valid, f4_sfb_oh, 0.U) && sfbl_m === Mux(f4_sfb_valid, f4_sfb_mask, 0.U),
-      "[frontend] TimingSfbLate: the SFB choice differs from F4's stock select")
+  val q     = f4.io.deq.bits
+  // every term of f4_sfbs but F3's: the in-packet shadow check, not F4's taken CFI, the destination-offset-32 rule
+  val cand  = VecInit((0 until fetchWidth).map { i =>
+    enableSFBOpt.B && (~f4_shadowable_masks(i) === 0.U) && q.sfbs(i) &&
+    !(q.cfi_idx.valid && q.cfi_idx.bits === i.U) && (q.sfb_dests(i) =/= fetchBytes.U || !q.end_half.valid)
+  }).asUInt
+  val d0    = VecInit((0 until fetchWidth).map(i => q.sfb_dests(i) === 0.U)).asUInt
+  val reach = VecInit((0 until fetchWidth).map(i => q.sfb_masks(i)(2*fetchWidth-1, fetchWidth).orR)).asUInt
+  def selM(oh: UInt): UInt = (0 until fetchWidth).map(i => Mux(oh(i), q.sfb_masks(i), 0.U)).reduce(_|_)
+  val f3sm  = f4.io.enq.bits.shadowable_mask.asUInt
+  // for F3's end-half state eh: (one-hot choice, its shadow)
+  def choice(eh: Boolean): (UInt, UInt) = {
+    val c   = if (eh) cand & ~d0 else cand
+    val n   = c & ~reach                // no F3 term
+    val r   = c & reach                 // at most one bit
+    val nOH = firstOH(n)
+    val rM  = selM(r)
+    val rOk = f4_next_valid && ((rM(2*fetchWidth-1, fetchWidth) & ~f3sm) === 0.U)
+    (Mux(n.orR, nOH, Mux(rOk, r, 0.U)), Mux(n.orR, selM(nOH), Mux(rOk, rM, 0.U)))
   }
+  val (oh0, m0) = choice(false)
+  val (oh1, m1) = choice(true)
+  sfbl_oh := Mux(bank_prev_is_half, oh1, oh0) & Fill(fetchWidth, f4.io.deq.valid)
+  sfbl_m  := Mux(bank_prev_is_half, m1, m0) & Fill(2*fetchWidth, f4.io.deq.valid)
+  assert(sfbl_oh === Mux(f4_sfb_valid, f4_sfb_oh, 0.U) && sfbl_m === Mux(f4_sfb_valid, f4_sfb_mask, 0.U),
+    "[frontend] TimingSfbLate: the SFB choice differs from F4's stock select")
   // If we have a SFB, wait for next fetch to be available in f3.
   // SelectiveSFB / WideFetch32: hold only when SFB is enabled (upstream held every packet with a short
   // forward branch even with SFB off), and only for a candidate that needs the next packet: in-packet
@@ -1472,15 +1415,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     !f4.io.deq.bits.xcpt_pf_if &&
     !f4.io.deq.bits.xcpt_ae_if
   )
-  if (enableTimingSfbLate) { // TimingSfbLate
-    f3_shadowed_mask := sfbl_m(2*fetchWidth-1, fetchWidth).asBools
-  } else {
-  when (f4_sfb_valid) {
-    f3_shadowed_mask := f4_sfb_mask(2*fetchWidth-1,fetchWidth).asBools
-  } .otherwise {
-    f3_shadowed_mask := VecInit(0.U(fetchWidth.W).asBools)
-  }
-  }
+  f3_shadowed_mask := sfbl_m(2*fetchWidth-1, fetchWidth).asBools // TimingSfbLate
 
   // L0RegEntry: an L0 packet whose f1 directions TAGE contradicts waits in F3 one cycle (l0_mis)
   f4_enq_ready := f4.io.enq.ready
@@ -1493,11 +1428,9 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   fb.io.enq.valid := f4.io.deq.valid && ftq.io.enq.ready && !f4_delay
   fb.io.enq.bits  := f4.io.deq.bits
   fb.io.enq.bits.ftq_idx := ftq.io.enq_idx
-  fb.io.enq.bits.sfbs    := (if (enableTimingSfbLate) sfbl_oh // TimingSfbLate
-                             else Mux(f4_sfb_valid, f4_sfb_oh, 0.U(fetchWidth.W))).asBools
+  fb.io.enq.bits.sfbs    := sfbl_oh.asBools // TimingSfbLate
   fb.io.enq.bits.shadowed_mask := (
-    (if (enableTimingSfbLate) sfbl_m(fetchWidth-1, 0)
-     else Mux(f4_sfb_valid, f4_sfb_mask(fetchWidth-1,0), 0.U(fetchWidth.W))) |
+    sfbl_m(fetchWidth-1, 0) |
     f4.io.deq.bits.shadowed_mask.asUInt
   ).asBools
 
@@ -1568,7 +1501,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     // ---- lookup: data read at s0, tags compared at s1 (an L0 hit needs no TLB response, but defers to a TLB fault)
     l0c.io.s0_valid  := s0_valid
     l0c.io.s0_vaddr  := s0_vpc
-    l0c.io.s0_nb     := s0_nb // TimingS0NextBank (read only with the flag)
+    l0c.io.s0_nb     := s0_nb // TimingS0NextBank
     l0c.io.s1_single := mayNotBeDualBanked(s1_vpc)
     l0c.io.s1_prv    := io.ptw.status.prv
     val s1_tlb_xcpt = !s1_tlb_miss && (s1_tlb_resp.ae.inst || s1_tlb_resp.pf.inst)
@@ -1597,12 +1530,9 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     // empty (s2 fills only from an s1 access that missed the L0, which also ends L0 mode; the assert above), so the L1
     // path cannot enqueue, and out of it s1_l0_hit is low: every enqueued packet carries the same data. The valid is
     // the lookup: the queue's enqueue fire already ANDs its ready (s1_l0_hit = lookup && ready).
-    if (enableTimingL0MisFanout) {
-      when (s1_l0_lookup) { f3.io.enq.valid := true.B }
-      assert(!l0_mode || !s2_valid, "[frontend] TimingL0MisFanout: L0 mode while s2 holds an access")
-    }
-    when (if (enableTimingL0MisFanout) l0_mode else s1_l0_hit) {
-      if (!enableTimingL0MisFanout) { f3.io.enq.valid := true.B }
+    when (s1_l0_lookup) { f3.io.enq.valid := true.B }
+    assert(!l0_mode || !s2_valid, "[frontend] TimingL0MisFanout: L0 mode while s2 holds an access")
+    when (l0_mode) {
       f3.io.enq.bits.pc    := s1_vpc
       f3.io.enq.bits.data  := l0c.io.data
       f3.io.enq.bits.ghist := (if (enableTimingGHistNoFixup) s1_ghist // TimingGHistNoFixup (F2 block)
@@ -1642,11 +1572,10 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
       l0_hold_valid := false.B
     } .elsewhen (refresh) {
       l0_hold_valid := true.B
-      if (!enableTimingL0MisFanout) { l0_hold := f3r }
     }
     // TimingL0MisFanout (timing): the held response is written on every refresh (it is read only while l0_hold_valid),
     // so its enable is the refresh flops, not F3's dequeue (F4's ready and l0_mis)
-    if (enableTimingL0MisFanout) { when (refresh) { l0_hold := f3r } }
+    when (refresh) { l0_hold := f3r }
 
     // (2) it went on in its first cycle. Meta: written into its FTQ entry now (FTQ enq_meta_late), or, while it still
     //     waits in F4, given to the FTQ when it moves on (this cycle from the response, later from a register).
@@ -1669,7 +1598,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     when (l0_fix) {
       s0_valid     := true.B
       s0_vpc       := new_tgt.bits
-      if (enableTimingS0NextBank) { s0_nb := nb40(new_tgt.bits) }
+      s0_nb        := nb40(new_tgt.bits)
       s0_f1_take   := false.B // TimingS0F1Last
       s0_ghist     := chk_ghist
       s0_tsrc      := BSRC_3
@@ -1701,13 +1630,13 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     val l0_dbg_fix  = RegInit(0.U(32.W))
     val l0_dbg_loop = RegInit(0.U(32.W))
     // TimingL0MisFanout (timing): the two counters behind l0_mis count a cycle later, from registers
-    when (if (enableTimingL0MisFanout) RegNext(s1_l0_hit, false.B) else s1_l0_hit) { l0_dbg_pkts := l0_dbg_pkts + 1.U }
+    when (RegNext(s1_l0_hit, false.B)) { l0_dbg_pkts := l0_dbg_pkts + 1.U }
     when (l0_mode && s1_valid && !f1_clear) { l0_dbg_mode := l0_dbg_mode + 1.U }
     when (l0_fix)                           { l0_dbg_fix  := l0_dbg_fix  + 1.U }
     when (loop_diff)                        { l0_dbg_loop := l0_dbg_loop + 1.U }
     // L0RegEntry: L0 packets held in F3 by TAGE's check (not a TMA counter)
     val l0_dbg_hold = RegInit(0.U(32.W))
-    when (if (enableTimingL0MisFanout) RegNext(l0_mis, false.B) else l0_mis) { l0_dbg_hold := l0_dbg_hold + 1.U }
+    when (RegNext(l0_mis, false.B)) { l0_dbg_hold := l0_dbg_hold + 1.U }
     dontTouch(l0_dbg_hold)
     dontTouch(l0_dbg_pkts)
     dontTouch(l0_dbg_mode)
@@ -1753,19 +1682,15 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // F3RedirectReg: the packet a registered F3 redirect kills is younger than the redirecting one, so the trailing
   // half-instruction the redirecting packet left stays (the target may be its fall-through): not the dying packet's,
   // and not cleared by f3_clear. A late JALR fix or sfence clears it (via f3_clear), a core redirect below.
-  if (f3RedirectReg) {
-    when (f3r_valid && !l0_fix_now && !io.cpu.sfence.valid) {
-      f3_prev_is_half := f3_prev_is_half
-      f3_prev_half    := f3_prev_half
-    }
+  when (f3r_valid && !l0_fix_now && !io.cpu.sfence.valid) {
+    f3_prev_is_half := f3_prev_is_half
+    f3_prev_half    := f3_prev_half
   }
 
   // TimingS0F1Last: f1's next PC behind every other frontend source (the sfence / core redirect below still win)
-  if (enableTimingS0F1Last) {
-    when (s0_f1_take) {
-      s0_vpc := f1_predicted_target
-      if (enableTimingS0NextBank) { s0_nb := f1_predicted_nb }
-    }
+  when (s0_f1_take) {
+    s0_vpc := f1_predicted_target
+    s0_nb  := f1_predicted_nb
   }
 
   when (io.cpu.sfence.valid) {
@@ -1777,7 +1702,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
 
     s0_valid     := false.B
     s0_vpc       := io.cpu.sfence.bits.addr
-    if (enableTimingS0NextBank) { s0_nb := nb40(io.cpu.sfence.bits.addr) }
+    s0_nb        := nb40(io.cpu.sfence.bits.addr)
     s0_is_replay := false.B
     s0_is_sfence := true.B
 
@@ -1792,7 +1717,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
 
     s0_valid     := io.cpu.redirect_val
     s0_vpc       := io.cpu.redirect_pc
-    if (enableTimingS0NextBank) { s0_nb := nb40(io.cpu.redirect_pc) }
+    s0_nb        := nb40(io.cpu.redirect_pc)
     s0_ghist     := io.cpu.redirect_ghist
     s0_tsrc      := BSRC_C
     s0_is_replay := false.B

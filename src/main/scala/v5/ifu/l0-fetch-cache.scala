@@ -48,7 +48,7 @@ class L0FetchCache(implicit p: Parameters) extends BoomModule()(p)
   val io = IO(new Bundle {
     val s0_valid  = Input(Bool())
     val s0_vaddr  = Input(UInt(vaddrBitsExtended.W))
-    val s0_nb     = Input(UInt(vaddrBitsExtended.W))  // TimingS0NextBank: nextBank(s0_vaddr), precomputed (read with the flag)
+    val s0_nb     = Input(UInt(vaddrBitsExtended.W))  // TimingS0NextBank: nextBank(s0_vaddr), precomputed
     val s1_single = Input(Bool())                     // the s1 packet needs only bank(pc) (mayNotBeDualBanked)
     val s1_prv    = Input(UInt(2.W))
     val hit       = Output(Bool())
@@ -75,7 +75,7 @@ class L0FetchCache(implicit p: Parameters) extends BoomModule()(p)
   val s0_b  = bankAddr(io.s0_vaddr)
   // TimingS0NextBank (timing): b + 1 is b with bit 0 set when b is even (no carry), else the frontend's precomputed
   // nextBank of the fetch address, so no incrementer follows the frontend's s0 select into the s1 bank registers
-  val s0_b1 = if (enableTimingS0NextBank) Mux(s0_b(0), bankAddr(io.s0_nb), s0_b | 1.U) else s0_b + 1.U
+  val s0_b1 = Mux(s0_b(0), bankAddr(io.s0_nb), s0_b | 1.U)
   val s0_rb = (0 until 2).map(a => Mux(s0_b(0) === a.U, s0_b, s0_b1))
   val s1_rdata = (0 until 2).map(a => datas(a).read(rowOf(s0_rb(a)), io.s0_valid))
 

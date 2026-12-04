@@ -76,7 +76,7 @@ class ICacheBundle(val outer: ICache) extends BoomBundle()(outer.p)
   with HasBoomFrontendParameters
 {
   val req = Flipped(Decoupled(new ICacheReq))
-  val req_nb = Input(UInt(vaddrBitsExtended.W)) // TimingS0NextBank: nextBank(req.bits.addr), precomputed (read with the flag)
+  val req_nb = Input(UInt(vaddrBitsExtended.W)) // TimingS0NextBank: nextBank(req.bits.addr), precomputed
   val s1_paddr = Input(UInt(paddrBits.W)) // delayed one cycle w.r.t. req
 
   val s1_kill = Input(Bool()) // delayed one cycle w.r.t. req
@@ -111,7 +111,6 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
   with HasBoomFrontendParameters
 {
   val enableICacheDelay = tileParams.core.asInstanceOf[BoomCoreParams].enableICacheDelay
-  val enableTimingICacheCrossReg = tileParams.core.asInstanceOf[BoomCoreParams].enableTimingICacheCrossReg
   // ICache64K8wPLRU: tree-PLRU replacement (else LFSR random)
   val enableICachePLRU = tileParams.core.asInstanceOf[BoomCoreParams].enableICachePLRU && nWays > 1
   // ICacheStreamFill: refill engine with nFB fill buffers (TileLink sources), way-masked fill writes, a next-line
@@ -357,9 +356,8 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
     // TimingS0NextBank (timing): bank 0's row of a fetch that starts in bank 1 (b0Row's increment) is the row of the
     // frontend's precomputed nextBank address (a row is one fetch), so no incrementer follows the s0 select
     val rowLsb = if (refillsToOneBank) blockOffBits-log2Ceil(refillCycles)+1 else blockOffBits-log2Ceil(refillCycles)
-    require(!bcp.enableTimingS0NextBank || rowLsb == log2Ceil(fetchBytes), "TimingS0NextBank: an I-cache row must be one fetch")
-    val s0_b0row = if (bcp.enableTimingS0NextBank) Mux(bank(s0_vaddr) === 1.U, b1Row(io.req_nb), b1Row(s0_vaddr))
-                   else b0Row(s0_vaddr)
+    require(rowLsb == log2Ceil(fetchBytes), "TimingS0NextBank: an I-cache row must be one fetch")
+    val s0_b0row = Mux(bank(s0_vaddr) === 1.U, b1Row(io.req_nb), b1Row(s0_vaddr))
 
     s1_bankid := RegNext(bank(s0_vaddr))
 
@@ -418,10 +416,8 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
   // TimingICacheCrossReg: the next-line hit reduction is independent of S2 data and control. Move it before
   // the existing S1->S2 boundary, keeping the same crossing / busy-way decision in the same cycle.
   val s1_cross_ok = s1_cross && s1_valid && s1_next_hit_ok.asUInt.orR
-  val s2_cross_ok = if (enableTimingICacheCrossReg) RegNext(s1_cross_ok, false.B)
-                    else RegNext(s1_cross && s1_valid, false.B) && s2_next_tag_hit.asUInt.orR
-  val s2_resp_cross_ok = if (enableTimingICacheCrossReg) RegNext(s1_hit_ok && s1_cross_ok, false.B)
-                         else s2_hit && s2_cross_ok
+  val s2_cross_ok = RegNext(s1_cross_ok, false.B)
+  val s2_resp_cross_ok = RegNext(s1_hit_ok && s1_cross_ok, false.B)
 
   // ICache64K8wPLRU: touch the PLRU on every s2 hit and on refill_done (the new line becomes MRU);
   // both can fall in one cycle. ICacheStreamFill: a next-line prefetch fill does not (LRU insertion).
@@ -445,8 +441,7 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
   val sz = s2_way_mux.getWidth
   // SeamlessFetch: separate way selects per bank; a successful crossing reads bank 0 (the next line's first bank)
   // from the way that holds the next line. Otherwise both banks use the line's own way, as before.
-  val s2_b0_sel     = if (enableTimingICacheCrossReg) RegNext(Mux(s1_cross_ok, s1_next_hit_ok, s1_tag_hit))
-                       else Mux(s2_cross_ok, s2_next_tag_hit, s2_tag_hit)
+  val s2_b0_sel     = RegNext(Mux(s1_cross_ok, s1_next_hit_ok, s1_tag_hit))
   val s2_bank0_data = Mux1H(s2_b0_sel, s2_dout.map(_(sz/2-1,0)))
   val s2_bank1_data = Mux1H(s2_tag_hit, s2_dout.map(_(sz-1,sz/2)))
 
@@ -596,13 +591,13 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
     val d_same = a_fire && alloc_fb === d_fb
     // A positive negotiated A-to-D latency means every D beat already has registered fill metadata.
     // Keep the same-cycle bypass for zero-latency links; avoid A-fire / demand selection in refill addresses otherwise.
-    val d_from_alloc = if (enableTimingICacheCrossReg && edge_out.manager.minLatency > 0) false.B else d_same
+    val d_from_alloc = if (edge_out.manager.minLatency > 0) false.B else d_same
     refill_line := Mux(d_from_alloc, a_line, fb_line(d_fb))
     refill_idx  := Mux(d_from_alloc, a_vidx, fb_vidx(d_fb))
     repl_way    := Mux(d_from_alloc, a_way,  fb_way(d_fb))
     refill_inv  := !d_from_alloc && fb_inv(d_fb)
     refill_lru  := Mux(d_from_alloc, dem_req, !fb_pf(d_fb))
-    if (enableTimingICacheCrossReg && edge_out.manager.minLatency > 0) {
+    if (edge_out.manager.minLatency > 0) {
       assert(!refill_one_beat || fb_valid(d_fb), "TimingICacheCrossReg: D beat preceded registered allocation")
     }
     // the physical page number, as the parent's refill_paddr(tagBits+pgUntagBits-1, pgUntagBits)

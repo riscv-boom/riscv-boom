@@ -689,7 +689,7 @@ class DivUnit(dataWidth: Int)(implicit p: Parameters)
   // (2 = radix-4) and a zero-quotient early-out; results are bit-identical, only the latency changes.
   val boomDiv = if (enableFastIntDiv) Some(Module(new BoomMulDiv(freechips.rocketchip.rocket.MulDivParams(mulUnroll = 0,
         divUnroll = fastDivUnroll, divEarlyOut = true), width = dataWidth, zeroQuotientEarlyOut = true,
-        radix4Digits = enableTimingDivR4, radix4Select = enableTimingDivR4Select, // TimingDivR4 + TimingDivR4Select
+        radix4Digits = true, radix4Select = enableTimingDivR4Select, // TimingDivR4 + TimingDivR4Select
         noBubble = enableDivNoBubble)))                                        // MulDivChain
     else None
   val div: freechips.rocketchip.rocket.MultiplierIO =

@@ -416,7 +416,7 @@ class ALUExeUnit(
     io.ll_fresp <> queue.io.deq
     // TimingI2FBusy: busy from a register: the queue was not empty or took an entry last cycle (entries appear only by
     // enqueue, so this is never clear while the queue holds one; it clears a cycle after the queue drains)
-    ifpu_busy := (if (enableI2FBusyReg) RegNext(!queue.io.empty || queue.io.enq.valid, false.B) else !(queue.io.empty))
+    ifpu_busy := RegNext(!queue.io.empty || queue.io.enq.valid, false.B)
     assert(ifpu_busy || queue.io.empty, "[exe] TimingI2FBusy: I2F not busy while its result queue holds an entry")
     assert (queue.io.enq.ready)
   }
@@ -456,8 +456,7 @@ class ALUExeUnit(
       // TimingDivBusy: without the enqueue's live branch-kill / flush terms (brupdate's b1 mispredict mask reached
       // FU_DIV, the int issue select and its grants). A divide that is killed in E while the divider is busy holds
       // FU_DIV one extra cycle; any divide that would wait in div_q still sets it, so the one-entry bound holds.
-      val div_arriving = if (enableDivBusyNoKill) io.req.valid && io.req.bits.uop.fu_code_is(FU_DIV)
-                         else div_q.io.enq.valid
+      val div_arriving = io.req.valid && io.req.bits.uop.fu_code_is(FU_DIV)
       // MulDivChain (divNoBubble): div.io.req.ready also accepts a divide in the engine's response cycle (it follows the
       // write port's ready); FU_DIV and divider_active keep the parent's register decode (the engine is not idle), so
       // the int IQ select sees the same flop-decoded mask and the latch's one-entry bound holds (FU_DIV is held at least

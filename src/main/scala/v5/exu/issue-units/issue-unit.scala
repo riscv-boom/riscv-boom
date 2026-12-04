@@ -212,7 +212,7 @@ abstract class IssueUnit(
   // Issue Table
 
   // TimingSlotP3: the int / mem IQs clear prs3_busy at dispatch (above), so their slots carry no p3 state
-  val slotNoP3 = enableTimingSlotP3 && (iqType == IQT_MEM.litValue || iqType == IQT_INT.litValue)
+  val slotNoP3 = iqType == IQT_MEM.litValue || iqType == IQT_INT.litValue
   val slots = for (i <- 0 until numIssueSlots) yield {
     val slot = Module(new IssueSlot(numWakeupPorts, shwIQ, slotNoP3)); slot }
   val issue_slots = VecInit(slots.map(_.io))

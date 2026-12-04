@@ -42,11 +42,11 @@ class TageTableIO(val ways: Int)(implicit p: Parameters) extends BoomBundle()(p)
   val update_pc    = Input(UInt())
   val update_hist  = Input(UInt())
   // TimingTageUpdateHash: the same hash after its existing S1->S2 register, supplied by the bank.
-  val update_hash_idx = if (enableTimingTageUpdateHash) Some(Input(UInt())) else None
-  val update_hash_tag = if (enableTimingTageUpdateHash) Some(Input(UInt())) else None
+  val update_hash_idx = Some(Input(UInt()))
+  val update_hash_tag = Some(Input(UInt()))
   // TimingTageBypCmp: that hash before the register (the S1 hash), for the way table's registered write-bypass compares
-  val update_hash_idx_s1 = if (enableTimingTageUpdateHash && enableTimingTageBypCmp) Some(Input(UInt())) else None
-  val update_hash_tag_s1 = if (enableTimingTageUpdateHash && enableTimingTageBypCmp) Some(Input(UInt())) else None
+  val update_hash_idx_s1 = Some(Input(UInt()))
+  val update_hash_tag_s1 = Some(Input(UInt()))
 
   val update_u_mask = Input(Vec(bankWidth, Bool()))
   val update_u = Input(Vec(bankWidth, UInt(2.W)))
@@ -149,9 +149,7 @@ class TageTable(val nRows: Int, val tagSz: Int, val histLength: Int, val uBitPer
   val doing_clear_u_lo = doing_clear_u && clear_u_ctr(log2Ceil(uBitPeriod) + log2Ceil(nRows)) === 0.U
   val clear_u_idx = clear_u_ctr >> log2Ceil(uBitPeriod)
 
-  val (update_idx, update_tag) = if (enableTimingTageUpdateHash) {
-    (io.update_hash_idx.get, io.update_hash_tag.get)
-  } else compute_tag_and_hash(fetchIdx(io.update_pc), io.update_hist)
+  val (update_idx, update_tag) = (io.update_hash_idx.get, io.update_hash_tag.get)
 
   val update_wdata = Wire(Vec(bankWidth, new TageEntry))
 
@@ -303,10 +301,8 @@ class TageWayTable(val nRows: Int, val tagSz: Int, val histLength: Int, val uBit
     val hits = VecInit((0 until ways).map(v => s2_way_tag_hits(v) && s2_way_slot_oh(v)(w)))
     // TimingTageSelect: lowest matching way from parallel prefix ORs, including duplicate-tag cases.
     // Avoid the eight-deep priority mux before the counter / u read, without assuming hits are unique.
-    val hsel = if (enableTimingTageSelect) {
-      val h = hits.asUInt
-      h & ~((MaskUpper(h) << 1)(ways-1, 0))
-    } else PriorityEncoderOH(hits.asUInt)
+    val h    = hits.asUInt
+    val hsel = h & ~((MaskUpper(h) << 1)(ways-1, 0))
     io.f2_resp(w).valid    := hits.asUInt.orR
     io.f2_resp(w).bits.u   := Mux1H(hsel, (0 until ways).map(v => Cat(s2_req_rhius(v), s2_req_rlous(v))))
     io.f2_resp(w).bits.ctr := Mux1H(hsel, s2_req_rways.map(_.ctr))
@@ -346,9 +342,7 @@ class TageWayTable(val nRows: Int, val tagSz: Int, val histLength: Int, val uBit
   val doing_clear_u_lo = doing_clear_u && clear_u_ctr(log2Ceil(uBitPeriod) + tRowBits) === 0.U
   val clear_u_idx = (clear_u_ctr >> log2Ceil(uBitPeriod))(tRowBits-1,0)
 
-  val (update_idx, update_tag) = if (enableTimingTageUpdateHash) {
-    (io.update_hash_idx.get, io.update_hash_tag.get)
-  } else compute_tag_and_hash(fetchIdx(io.update_pc), io.update_hist)
+  val (update_idx, update_tag) = (io.update_hash_idx.get, io.update_hash_tag.get)
   val update_way = io.update_way.get
 
   // write bypass: the last nWrBypassEntries written rows, per way the {tag, slot, ctr} written there (a trained entry
@@ -364,34 +358,26 @@ class TageWayTable(val nRows: Int, val tagSz: Int, val histLength: Int, val uBit
   // cycle's bypass write: an entry / way written then holds that cycle's update_idx / update_tag. The registered hash
   // (2 ns clock-to-Q at its fan-out) no longer runs 2 row and 16 tag compares in front of the dup / hit / counter /
   // way select chain into the table's write data; that chain now starts at these flops.
-  val bypCmp     = enableTimingTageBypCmp && enableTimingTageUpdateHash
   val byp_row_eq = Wire(Vec(nWrBypassEntries, Bool()))
   val byp_tag_eq = Wire(Vec(nWrBypassEntries, Vec(ways, Bool())))
   val byp_wr_row = Reg(Vec(nWrBypassEntries, Bool()))            // TimingTageBypCmp: written below with the bypass
   val byp_wr_tag = Reg(Vec(nWrBypassEntries, Vec(ways, Bool())))
-  if (bypCmp) {
-    val u1_idx  = io.update_hash_idx_s1.get
-    val u1_tag  = io.update_hash_tag_s1.get
-    val pre_row = RegNext(VecInit(byp_row.map(_ === u1_idx)))
-    val pre_tag = RegNext(VecInit(byp_tag.map(t => VecInit(t.map(_ === u1_tag)))))
-    val prv_row = RegNext(update_idx === u1_idx)
-    val prv_tag = RegNext(update_tag === u1_tag)
+  val u1_idx  = io.update_hash_idx_s1.get
+  val u1_tag  = io.update_hash_tag_s1.get
+  val pre_row = RegNext(VecInit(byp_row.map(_ === u1_idx)))
+  val pre_tag = RegNext(VecInit(byp_tag.map(t => VecInit(t.map(_ === u1_tag)))))
+  val prv_row = RegNext(update_idx === u1_idx)
+  val prv_tag = RegNext(update_tag === u1_tag)
+  for (e <- 0 until nWrBypassEntries) {
+    byp_row_eq(e) := Mux(byp_wr_row(e), prv_row, pre_row(e))
+    for (v <- 0 until ways) { byp_tag_eq(e)(v) := Mux(byp_wr_tag(e)(v), prv_tag, pre_tag(e)(v)) }
+  }
+  when (!reset.asBool) {
     for (e <- 0 until nWrBypassEntries) {
-      byp_row_eq(e) := Mux(byp_wr_row(e), prv_row, pre_row(e))
-      for (v <- 0 until ways) { byp_tag_eq(e)(v) := Mux(byp_wr_tag(e)(v), prv_tag, pre_tag(e)(v)) }
-    }
-    when (!reset.asBool) {
-      for (e <- 0 until nWrBypassEntries) {
-        assert(!byp_vld(e).asUInt.orR || byp_row_eq(e) === (byp_row(e) === update_idx), "TimingTageBypCmp: row compare")
-        for (v <- 0 until ways) {
-          assert(!byp_vld(e)(v) || byp_tag_eq(e)(v) === (byp_tag(e)(v) === update_tag), "TimingTageBypCmp: tag compare")
-        }
+      assert(!byp_vld(e).asUInt.orR || byp_row_eq(e) === (byp_row(e) === update_idx), "TimingTageBypCmp: row compare")
+      for (v <- 0 until ways) {
+        assert(!byp_vld(e)(v) || byp_tag_eq(e)(v) === (byp_tag(e)(v) === update_tag), "TimingTageBypCmp: tag compare")
       }
-    }
-  } else {
-    for (e <- 0 until nWrBypassEntries) {
-      byp_row_eq(e) := byp_row(e) === update_idx
-      for (v <- 0 until ways) { byp_tag_eq(e)(v) := byp_tag(e)(v) === update_tag }
     }
   }
   val byp_row_hits = VecInit((0 until nWrBypassEntries).map(e => byp_vld(e).asUInt.orR && byp_row_eq(e)))
@@ -483,11 +469,9 @@ class TageWayTable(val nRows: Int, val tagSz: Int, val histLength: Int, val uBit
     when (!byp_hit) { byp_enq := WrapInc(byp_enq, nWrBypassEntries) }
   }
   // TimingTageBypCmp: which bypass entry / ways this cycle's write puts update_idx / update_tag into
-  if (bypCmp) {
-    for (e <- 0 until nWrBypassEntries) {
-      byp_wr_row(e) := !doing_reset && way_wmask.asUInt.orR && byp_tgt === e.U
-      for (v <- 0 until ways) { byp_wr_tag(e)(v) := !doing_reset && way_wmask(v) && byp_tgt === e.U }
-    }
+  for (e <- 0 until nWrBypassEntries) {
+    byp_wr_row(e) := !doing_reset && way_wmask.asUInt.orR && byp_tgt === e.U
+    for (v <- 0 until ways) { byp_wr_tag(e)(v) := !doing_reset && way_wmask(v) && byp_tgt === e.U }
   }
 }
 
@@ -662,72 +646,42 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
     def scPositive(t: UInt): SInt = Cat(0.U(1.W), t).asSInt.pad(11)
     val sc_theta_pos = scPositive(sc_theta)
     val sc_theta_neg = 0.S(11.W) - sc_theta_pos
-    val sc_lo_pos = scPositive(sc_th_lo)
-    val sc_hi_pos = scPositive(sc_th_hi)
-    val sc_lo_neg = 0.S(11.W) - sc_lo_pos
-    val sc_hi_neg = 0.S(11.W) - sc_hi_pos
     for (w <- 0 until bankWidth) {
       val k = scCol(w)
       for (tp <- 0 until 2) {
         val e    = k*2 + tp
-        val psum = scTerm(sc_f2_raw(0)(e)) + scTerm(sc_f2_raw(2)(e)) + scTerm(sc_f2_raw(3)(e)) +
-                   scTerm(sc_f2_raw(4)(e)) + scTerm(sc_f2_raw(5)(e))
-        val p_hc = (0 until 2).map(hc => psum + scTerm(sc_f2_raw(1)(e*2 + hc)))
         // Keep all operands until the full tree is available. Compressing the six common operands to two first
         // serializes six levels into the fused path; the nine-operand tree needs four. Its first two groups still
         // share across confidence classes, while B1, B2 and the threshold enter beside them at the first level.
-        val sc_common = if (enableTimingTageSC) {
-          Seq(0, 2, 3, 4, 5).map(t => scCounter(sc_f2_raw(t)(e))) :+ 3.U(9.W)
-        } else Nil
+        val sc_common = Seq(0, 2, 3, 4, 5).map(t => scCounter(sc_f2_raw(t)(e))) :+ 3.U(9.W)
         // Ten bits also hold A +/- floor(T/2), where A = sum(c_i)+3: -412..411 for the direction thresholds.
-        val sc_fused_common = if (enableTimingTageSCFused) {
-          Seq(0, 2, 3, 4, 5).map(t => sc_f2_raw(t)(e).asSInt.pad(10).asUInt) :+ 3.U(10.W)
-        } else Nil
+        val sc_fused_common = Seq(0, 2, 3, 4, 5).map(t => sc_f2_raw(t)(e).asSInt.pad(10).asUInt) :+ 3.U(10.W)
         for (cc <- 0 until 5) {
           val confident = cc == 2 || cc == 3
-          val s = if (enableTimingTageSC) {
-            val cs = scCompress(sc_common ++ Seq(scCounter(sc_f2_raw(1)(e*2 + (if (confident) 1 else 0))),
+          val s_cs = scCompress(sc_common ++ Seq(scCounter(sc_f2_raw(1)(e*2 + (if (confident) 1 else 0))),
                                                 scCounter(sc_b2(cc*2 + tp))))
-            Cat(cs(0) + cs(1), 1.U(1.W)).asSInt.pad(11)
-          } else p_hc(if (confident) 1 else 0) + scTerm(sc_b2(cc*2 + tp))
+          val s    = Cat(s_cs(0) + s_cs(1), 1.U(1.W)).asSInt.pad(11)
           val neg  = s(10)
-          val mag  = Mux(neg, 0.S(11.W) - s, s).asUInt
           val scp  = !neg
-          // (not named `flip`: it becomes a FIRRTL node name, and gsim's parser rejects the keyword as an identifier)
-          val sc_over = sc_f2_ok && (scp =/= (tp == 1).B) && (mag >= (if (confident) sc_th_hi else sc_th_lo))
           sc_f2_pred(w)(tp)(cc) := scp
-          if (enableTimingTageSC) {
-            // S is odd and never zero. Compare both signed bounds beside the sign bit; no S -> abs(S) chain.
-            sc_f2_low(w)(tp)(cc) := s < sc_theta_pos && s > sc_theta_neg
-            if (enableTimingTageSCFused) {
-              // Odd S = 2*A+1: S >= T iff A >= floor(T/2); S <= -T iff A < -floor(T/2).
-              // Add the signed bound before the sole carry propagation, instead of comparing a completed sum.
-              val half = (if (confident) sc_th_hi else sc_th_lo) >> 1
-              val bound = Cat(0.U(1.W), half).pad(10)
-              val delta = if (tp == 0) 0.U(10.W) - bound else bound
-              val cs = scCompress(sc_fused_common ++ Seq(
-                sc_f2_raw(1)(e*2 + (if (confident) 1 else 0)).asSInt.pad(10).asUInt,
-                sc_b2(cc*2 + tp).asSInt.pad(10).asUInt, delta))
-              val shifted = cs(0) + cs(1)
-              val negative = if (enableTimingTageSCPrefix) {
-                // Only bit 9 of the sum is needed: carry into it is a parallel OR of the nine generate terms.
-                val prop = cs(0) ^ cs(1)
-                val gen = cs(0) & cs(1)
-                val carry = VecInit((0 until 9).map(i => gen(i) &&
-                  (if (i == 8) true.B else prop(8, i+1).andR))).asUInt.orR
-                prop(9) ^ carry
-              } else shifted(9)
-              if (tp == 0) sc_f2_F(w)(tp)(cc) := sc_f2_ok && !negative
-              else         sc_f2_F(w)(tp)(cc) := !(sc_f2_ok && negative)
-            } else if (tp == 0) {
-              sc_f2_F(w)(tp)(cc) := sc_f2_ok && s >= (if (confident) sc_hi_pos else sc_lo_pos)
-            } else {
-              sc_f2_F(w)(tp)(cc) := !(sc_f2_ok && s <= (if (confident) sc_hi_neg else sc_lo_neg))
-            }
-          } else {
-            sc_f2_low(w)(tp)(cc) := mag < sc_theta
-            sc_f2_F(w)(tp)(cc) := Mux(sc_over, scp, (tp == 1).B)
-          }
+          // S is odd and never zero. Compare both signed bounds beside the sign bit; no S -> abs(S) chain.
+          sc_f2_low(w)(tp)(cc) := s < sc_theta_pos && s > sc_theta_neg
+          // Odd S = 2*A+1: S >= T iff A >= floor(T/2); S <= -T iff A < -floor(T/2).
+          // Add the signed bound before the sole carry propagation, instead of comparing a completed sum.
+          val half = (if (confident) sc_th_hi else sc_th_lo) >> 1
+          val bound = Cat(0.U(1.W), half).pad(10)
+          val delta = if (tp == 0) 0.U(10.W) - bound else bound
+          val cs = scCompress(sc_fused_common ++ Seq(
+            sc_f2_raw(1)(e*2 + (if (confident) 1 else 0)).asSInt.pad(10).asUInt,
+            sc_b2(cc*2 + tp).asSInt.pad(10).asUInt, delta))
+          // Only bit 9 of the sum is needed: carry into it is a parallel OR of the nine generate terms.
+          val prop = cs(0) ^ cs(1)
+          val gen = cs(0) & cs(1)
+          val carry = VecInit((0 until 9).map(i => gen(i) &&
+            (if (i == 8) true.B else prop(8, i+1).andR))).asUInt.orR
+          val negative = prop(9) ^ carry
+          if (tp == 0) sc_f2_F(w)(tp)(cc) := sc_f2_ok && !negative
+          else         sc_f2_F(w)(tp)(cc) := !(sc_f2_ok && negative)
         }
       }
     }
@@ -739,7 +693,6 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
   // L0RegEntry: TAGE's f2 decision checks an L0 packet's registered f1 directions in its first F3 cycle (it feeds only
   // that check: the frontend's f2 directions are the registered f1 ones)
   // TageF3FromF2 (timing): the f2 decision per slot below, registered as the f3 direction (after the f3 table loop)
-  val tageF3FromF2 = bpdTageF3FromF2 && l0RegEntryOn
   val f2_final     = Wire(Vec(bankWidth, Bool()))
   f2_final := DontCare
   if (l0RegEntryOn) {
@@ -749,32 +702,12 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
     // provider while use_alt_on_na says so), so f2 and f3 agree on the same table hits.
     val f2_resps = VecInit(tables.map(_.io.f2_resp))
     for (w <- 0 until bankWidth) {
-      var altpred2 = io.resp_in(0).f2(w).taken
-      val pred2    = WireInit(io.resp_in(0).f2(w).taken)
-      var provided2 = false.B    // TageSC: the f2 provider (longest hitting table) and its counter
-      var pctr2     = 0.U(3.W)
-      for (i <- 0 until tageNTables) {
-        val hit = f2_resps(i)(w).valid
-        val ctr = f2_resps(i)(w).bits.ctr
-        when (hit) {
-          if (tage8) {
-            pred2 := Mux((ctr === 3.U || ctr === 4.U) && f2_resps(i)(w).bits.u === 0.U && use_alt_on_na(3),
-                         altpred2, ctr(2))
-          } else {
-            pred2 := Mux(ctr === 3.U || ctr === 4.U, altpred2, ctr(2))
-          }
-        }
-        altpred2 = Mux(hit, ctr(2), altpred2)
-        provided2 = provided2 || hit
-        pctr2     = Mux(hit, ctr, pctr2)
-      }
-      // TageSC: the corrector's final bit for the f2 TAGE decision and confidence class (precomputed above)
-      val final2_chain = if (tageSC) sc_f2_F(w)(pred2)(scConf(provided2, pctr2)) else pred2
-      // TimingTageF2Fast (timing): the same bit with the provider chosen last. For every table i as the candidate
-      // provider, its final bit (alt-on-weak from altpred below i, the corrector at i's own confidence class) is formed
-      // from table i's counter / u beside the hits; the longest hit selects among them (no provider counter / class /
-      // SC-select chain behind the provider priority chain). Same value as final2_chain.
-      val final2 = if (enableTimingTageF2Fast) {
+      // TimingTageF2Fast (timing): the f2 TAGE decision (with TageSC, the corrector's final bit for it and its confidence
+      // class) with the provider chosen last. For every table i as the candidate provider, its final bit (alt-on-weak
+      // from altpred below i, the corrector at i's own confidence class) is formed from table i's counter / u beside the
+      // hits; the longest hit selects among them (no provider counter / class / SC-select chain behind the provider
+      // priority chain).
+      val final2 = {
         var alt  = io.resp_in(0).f2(w).taken
         val fins = Wire(Vec(tageNTables, Bool()))
         for (i <- 0 until tageNTables) {
@@ -782,8 +715,8 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
           val weak   = ctr === 3.U || ctr === 4.U
           val useAlt = if (tage8) weak && f2_resps(i)(w).bits.u === 0.U && use_alt_on_na(3) else weak
           // TimingTageSelect: the alternate is the longest lower hit, selected independently of this
-          // provider. Its default is the BIM direction; preserve the parent's behavior even with no hit.
-          val altPred = if (enableTimingTageSelect && i > 0) {
+          // provider. Its default is the BIM direction, also with no hit.
+          val altPred = if (i > 0) {
             val lower = VecInit((0 until i).map(j => f2_resps(j)(w).valid)).asUInt
             val lowerOH = lower & ~(MaskLower(lower) >> 1).pad(i)
             // Way tables already return a zero counter on no hit (ways >= 2). A one-candidate Mux1H is safe
@@ -802,20 +735,16 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
         }
         val base = io.resp_in(0).f2(w).taken
         val fin_none = if (tageSC) sc_f2_F(w)(base)(scConf(false.B, 0.U(3.W))) else base
-        if (enableTimingTageSelect) {
-          val hits = VecInit((0 until tageNTables).map(i => f2_resps(i)(w).valid)).asUInt
-          // Restore the shifted mask's width before complementing, so the highest table stays selectable.
-          val providerOH = hits & ~(MaskLower(hits) >> 1).pad(tageNTables)
-          if (tageNTables == 1) {
-            (providerOH & fins.asUInt).orR || (!hits.orR && fin_none)
-          } else {
-            Mux1H(providerOH, fins) || (!hits.orR && fin_none)
-          }
+        // TimingTageSelect: the provider is the longest hit, selected one-hot
+        val hits = VecInit((0 until tageNTables).map(i => f2_resps(i)(w).valid)).asUInt
+        // Restore the shifted mask's width before complementing, so the highest table stays selectable.
+        val providerOH = hits & ~(MaskLower(hits) >> 1).pad(tageNTables)
+        if (tageNTables == 1) {
+          (providerOH & fins.asUInt).orR || (!hits.orR && fin_none)
         } else {
-          PriorityMux((tageNTables-1 to 0 by -1).map(i => f2_resps(i)(w).valid) :+ true.B,
-                      (tageNTables-1 to 0 by -1).map(i => fins(i)) :+ fin_none)
+          Mux1H(providerOH, fins) || (!hits.orR && fin_none)
         }
-      } else final2_chain
+      }
       f2_final(w) := final2
       if (l0FetchOn) {
         // L0FetchCache: every slot, as at f3 (an L0-path packet's F3 predecode reads the f2 direction of every branch,
@@ -927,7 +856,7 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
     }
     // TageF3FromF2 (timing): the f3 direction is the f2 decision registered (the same rule on the same table hits, from
     // flops: the f3 recomputation above stays for the meta only). They differ only if use_alt_on_na changed in between.
-    if (tageF3FromF2) { io.resp.f3(w).taken := RegNext(f2_final(w)) }
+    if (l0RegEntryOn) { io.resp.f3(w).taken := RegNext(f2_final(w)) }
 
     // Create a mask of tables which did not hit our query, and also contain useless entries
     // and also uses a longer history than the provider
@@ -1080,15 +1009,12 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
     }
     tables(i).io.update_pc    := RegNext(s1_update.bits.pc)
     tables(i).io.update_hist  := RegNext(s1_update.bits.ghist)
-    if (enableTimingTageUpdateHash) {
-      val (updateIdx, updateTag) = tables(i).compute_tag_and_hash(fetchIdx(s1_update.bits.pc), s1_update.bits.ghist)
-      tables(i).io.update_hash_idx.get := RegNext(updateIdx)
-      tables(i).io.update_hash_tag.get := RegNext(updateTag)
-      if (enableTimingTageBypCmp) { // TimingTageBypCmp: the S1 hash too (the way table registers its bypass compares)
-        tables(i).io.update_hash_idx_s1.get := updateIdx
-        tables(i).io.update_hash_tag_s1.get := updateTag
-      }
-    }
+    val (updateIdx, updateTag) = tables(i).compute_tag_and_hash(fetchIdx(s1_update.bits.pc), s1_update.bits.ghist)
+    tables(i).io.update_hash_idx.get := RegNext(updateIdx)
+    tables(i).io.update_hash_tag.get := RegNext(updateTag)
+    // TimingTageBypCmp: the S1 hash too (the way table registers its bypass compares)
+    tables(i).io.update_hash_idx_s1.get := updateIdx
+    tables(i).io.update_hash_tag_s1.get := updateTag
   }
 
 

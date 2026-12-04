@@ -368,9 +368,8 @@ class RenameStage(
   //    loaded from decode with r_uop or held: those fields never change in rename-2. Only the older lanes' valid flops
   //    (TimingRenameBypass) meet them.
   // Same prs1_busy / prs2_busy as the shift read and BypassAllocations (asserted; also by the TimingRenameBypass one).
-  val busyOhOn = enableTimingBusyOH && !float
   val oh_busy  = Array.fill(plWidth, 2)(false.B) // lane x operand (rs1, rs2)
-  if (busyOhOn) {
+  if (!float) {
     val loBits = 4
     val loN    = 1 << loBits
     val hiN    = (numPhysRegs + loN - 1) / loN
@@ -399,14 +398,13 @@ class RenameStage(
         val grp = (0 until w).map { j =>
           val hq = Reg(Bool())
           hq := Mux(load, hitf(ren1_uops(j), lrs_ren1), hq)
-          hq && (if (enableRenBypassValid) ren2_valids(j) else ren2_fire(j))
+          hq && ren2_valids(j)
         }.foldLeft(false.B)(_||_)
         oh_busy(w)(k) = (rt === rtype && ohRead(oh_q)) || grp
         // the shift read and the same-group bypass as the simulation reference
         val prs_now = if (k == 0) ren2_uops(w).prs1 else ren2_uops(w).prs2
         val lrs_now = if (k == 0) ren2_uops(w).lrs1 else ren2_uops(w).lrs2
-        val ref_grp = (0 until w).map(j => hitf(ren2_uops(j), lrs_now) &&
-                        (if (enableRenBypassValid) ren2_valids(j) else ren2_fire(j))).foldLeft(false.B)(_||_)
+        val ref_grp = (0 until w).map(j => hitf(ren2_uops(j), lrs_now) && ren2_valids(j)).foldLeft(false.B)(_||_)
         assert(!ren2_valids(w) || oh_busy(w)(k) === ((rt === rtype && table(prs_now)) || ref_grp),
           "[rename] TimingBusyOH: the one-hot busy read differs from the shift read")
       }
@@ -426,16 +424,15 @@ class RenameStage(
     // dis_fire: a dispatching lane's older valid lanes all dispatch with it (the stalls are a prefix OR), so every
     // dispatched uop gets the same bypass; the state updates below and above keep ren2_alloc_reqs (dis_fire)
     val ren2_bypass_reqs = (0 until plWidth).map(i =>
-      if (enableRenBypassValid) ren2_uops(i).ldst_val && ren2_uops(i).dst_rtype === rtype && ren2_valids(i)
-      else ren2_alloc_reqs(i))
+      ren2_uops(i).ldst_val && ren2_uops(i).dst_rtype === rtype && ren2_valids(i))
     val bypassed_uop = Wire(new MicroOp)
     if (w > 0) bypassed_uop := BypassAllocations(ren2_uops(w), ren2_uops.slice(0,w), ren2_bypass_reqs.slice(0,w))
     else       bypassed_uop := ren2_uops(w)
-    if (busyOhOn) { // TimingBusyOH: the same busy bits from the registered one-hot reads
+    if (!float) { // TimingBusyOH: the same busy bits from the registered one-hot reads
       bypassed_uop.prs1_busy := oh_busy(w)(0)
       bypassed_uop.prs2_busy := oh_busy(w)(1)
     }
-    if (enableRenBypassValid && w > 0) {
+    if (w > 0) {
       // the dis_fire-gated bypass as the simulation reference: a dispatching lane's output is unchanged
       val ref_uop = BypassAllocations(ren2_uops(w), ren2_uops.slice(0,w), ren2_alloc_reqs.slice(0,w))
       assert(!ren2_fire(w) || (bypassed_uop.prs1 === ref_uop.prs1 && bypassed_uop.prs2 === ref_uop.prs2 &&
@@ -482,13 +479,11 @@ class PredRenameStage(
   // setter issuing on the SFB port, late through the int IQ's dispatch-cycle grants). The int IQ slot that takes the
   // dispatched uop applies that same wakeup to it (issue-slot.scala: pred_wakeup_port against next_uop, the incoming
   // uop), so its ppred bit is unchanged. Shadows are ALU ops (int IQ only). The busy table still clears on it.
-  def unbusyOut(idx: UInt): Bool = if (enableTimingPredWakeSlot) false.B else unbusy(idx)
   var out_ftq_idx = current_ftq_idx
   for (w <- 0 until plWidth) {
     io.ren2_uops(w) := ren2_uops(w)
 
     val is_sfb_br = ren2_uops(w).is_sfb_br && ren2_fire(w)
-    val is_sfb_shadow = ren2_uops(w).is_sfb_shadow && ren2_fire(w)
 
     val ftq_idx = ren2_uops(w).ftq_idx
     when (is_sfb_br) {
@@ -496,26 +491,16 @@ class PredRenameStage(
     }
     next_ftq_idx = Mux(is_sfb_br, ftq_idx, next_ftq_idx)
 
-    if (enableRenBypassValid) {
-      val out_sfb_br     = ren2_uops(w).is_sfb_br && ren2_valids(w)
-      val out_sfb_shadow = ren2_uops(w).is_sfb_shadow && ren2_valids(w)
-      when (out_sfb_br) {
-        io.ren2_uops(w).pdst := ftq_idx
-        to_busy_out(ftq_idx) := true.B
-      }
-      out_ftq_idx = Mux(out_sfb_br, ftq_idx, out_ftq_idx)
-      when (out_sfb_shadow) {
-        io.ren2_uops(w).ppred := out_ftq_idx
-        io.ren2_uops(w).ppred_busy := (busy_table(out_ftq_idx) || to_busy_out(out_ftq_idx)) && !unbusyOut(out_ftq_idx)
-      }
-    } else {
-      when (is_sfb_br) {
-        io.ren2_uops(w).pdst := ftq_idx
-      }
-      when (is_sfb_shadow) {
-        io.ren2_uops(w).ppred := next_ftq_idx
-        io.ren2_uops(w).ppred_busy := (busy_table(next_ftq_idx) || to_busy(next_ftq_idx)) && !unbusyOut(next_ftq_idx)
-      }
+    val out_sfb_br     = ren2_uops(w).is_sfb_br && ren2_valids(w)
+    val out_sfb_shadow = ren2_uops(w).is_sfb_shadow && ren2_valids(w)
+    when (out_sfb_br) {
+      io.ren2_uops(w).pdst := ftq_idx
+      to_busy_out(ftq_idx) := true.B
+    }
+    out_ftq_idx = Mux(out_sfb_br, ftq_idx, out_ftq_idx)
+    when (out_sfb_shadow) {
+      io.ren2_uops(w).ppred := out_ftq_idx
+      io.ren2_uops(w).ppred_busy := busy_table(out_ftq_idx) || to_busy_out(out_ftq_idx)
     }
   }
 

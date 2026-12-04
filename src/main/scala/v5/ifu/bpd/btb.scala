@@ -96,21 +96,12 @@ class BTBBranchPredictorBank(params: BoomBTBParams = BoomBTBParams())(implicit p
 
   for (w <- 0 until bankWidth) {
     val entry_meta = s1_req_rmeta(s1_hit_ways(w))(w)
-    val entry_btb  = s1_req_rbtb(s1_hit_ways(w))(w)
     s1_resp(w).valid := !doing_reset && s1_valid && s1_hits(w)
-    s1_resp(w).bits  := (if (enableTimingBtbWayTarget) {
-      // TimingBtbWayTarget (timing): every way's target (its offset added to s1_pc + 2w as a carry select, or the ebtb
-      // target) is formed from the row read beside the tag compare; the hit way only selects it (the stock form added
-      // the selected offset after the compare, ~2 ns behind the hit). Same value.
-      VecInit((0 until nWays).map { v =>
-        Mux(s1_req_rbtb(v)(w).extended, s1_req_rebtb, addOffsetCS(s1_pc + (w << 1).U, s1_req_rbtb(v)(w).offset))
-      })(s1_hit_ways(w))
-    } else {
-      Mux(
-        entry_btb.extended,
-        s1_req_rebtb,
-        (s1_pc.asSInt + (w << 1).S + entry_btb.offset).asUInt)
-    })
+    // TimingBtbWayTarget (timing): every way's target (its offset added to s1_pc + 2w as a carry select, or the ebtb
+    // target) is formed from the row read beside the tag compare; the hit way only selects it
+    s1_resp(w).bits  := VecInit((0 until nWays).map { v =>
+      Mux(s1_req_rbtb(v)(w).extended, s1_req_rebtb, addOffsetCS(s1_pc + (w << 1).U, s1_req_rbtb(v)(w).offset))
+    })(s1_hit_ways(w))
     s1_is_br(w)  := !doing_reset && s1_resp(w).valid &&  entry_meta.is_br
     s1_is_jal(w) := !doing_reset && s1_resp(w).valid && !entry_meta.is_br
     s1_is_call(w) := !doing_reset && s1_resp(w).valid && !entry_meta.is_br && entry_meta.is_call

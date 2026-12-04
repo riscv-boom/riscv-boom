@@ -73,17 +73,15 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
     })
   })
   val s1_hits     = s1_hit_ohs.map { oh => oh.reduce(_||_) }
-  val s1_hit_ways = s1_hit_ohs.map { oh => PriorityEncoder(oh) }
 
   for (w <- 0 until bankWidth) {
     // TimingUbtbOH (timing): the hit way's meta and offset as a one-hot AND-OR of the tag matches (no priority encode
     // and 16:1 index mux behind the CAM), and the target as a carry select on s1_pc + 2w (flops). Two ways matching one
     // slot (a duplicate allocation) OR their fields: a wrong f1 guess, corrected like any uBTB miss by the BTB's f1
     // override, F3's predecode (CFI types, JAL / branch targets) or the branch unit (JALR targets)
-    val entry_meta = if (enableTimingUbtbOH) Mux1H(s1_hit_ohs(w), meta.map(_(w))) else meta(s1_hit_ways(w))(w)
+    val entry_meta = Mux1H(s1_hit_ohs(w), meta.map(_(w)))
     s1_resp(w).valid := s1_valid && s1_hits(w)
-    s1_resp(w).bits  := (if (enableTimingUbtbOH) addOffsetCS(s1_pc + (w << 1).U, Mux1H(s1_hit_ohs(w), btb.map(_(w).offset)))
-                         else (s1_pc.asSInt + (w << 1).S + btb(s1_hit_ways(w))(w).offset).asUInt)
+    s1_resp(w).bits  := addOffsetCS(s1_pc + (w << 1).U, Mux1H(s1_hit_ohs(w), btb.map(_(w).offset)))
     s1_is_br(w)      := s1_resp(w).valid &&  entry_meta.is_br
     s1_is_jal(w)     := s1_resp(w).valid && !entry_meta.is_br
     s1_taken(w)      := !entry_meta.is_br || entry_meta.ctr(1)

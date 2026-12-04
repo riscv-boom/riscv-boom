@@ -990,15 +990,13 @@ class BoomNonBlockingDCacheModule(outer: BoomNonBlockingDCache) extends LazyModu
                                     ((s2_tag_match(w) && s2_has_permission(w) && s2_hit_state(w) === s2_new_hit_state(w)) ||
                                      s2_type.isOneOf(t_replay, t_wb) ||
                                      (isWrite(s2_req(w).uop.mem_cmd) && !isRead(s2_req(w).uop.mem_cmd))))
-  val s2_lane_busy = widthMap(w => if (enableDcacheRespPort) s2_may_answer(w) else cache_resp(w).valid)
+  val s2_lane_busy = widthMap(w => s2_may_answer(w))
   for (w <- 0 until memWidth) {
     assert(!(cache_resp(w).valid && !s2_lane_busy(w)), "[dcache] TimingDcacheRespPort: an answering s2 lane was free")
   }
   mshrs.io.resp.ready := !(s2_lane_busy.reduce(_&&_)) // We can backpressure the MSHRs, but not cache hits
-  if (enableDcacheRespPort) {
-    val mshr_resp_held = RegNext(mshrs.io.resp.valid && !mshrs.io.resp.ready, false.B)
-    when (mshr_resp_held) { io.lsu.req.ready := false.B }
-  }
+  val mshr_resp_held = RegNext(mshrs.io.resp.valid && !mshrs.io.resp.ready, false.B)
+  when (mshr_resp_held) { io.lsu.req.ready := false.B }
 
   val resp = WireInit(cache_resp)
   var uncache_responding = false.B

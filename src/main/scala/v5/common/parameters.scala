@@ -82,121 +82,6 @@ case class BoomCoreParams(
   // consumers may issue a cycle before the confirmed wakeup, cancelled by a registered per-pipe miss (WithBoomSpecHitWake)
   enableSpecHitWake: Boolean = true,
   shwHitPredEntries: Int = 256,            // per-PC 2-bit hit counters (0: announce every eligible load)
-  enableTimingRespWake: Boolean = false,   // TimingRespWake (timing): a D-cache load response wakes from its own uop, not
-                                           // the LDQ entry selected by its ldq_idx (WithBoomTimingRespWake)
-  enableF3RedirectReg: Boolean = false,    // F3RedirectReg (timing): the F3 redirect decision is registered and steers s0 the
-                                           // cycle after (WithBoomTimingF3RedirectReg)
-  bpdTageF3FromF2: Boolean = false,        // TageF3FromF2 (timing): TAGE's f3 directions are its f2 decision registered
-                                           // (needs that decision: L0RegEntry; WithBoomTimingTageF3FromF2)
-  enableRasReadF3: Boolean = false,        // TimingRasReadF3 (timing): the RAS is read in F3 from the registered F3 read
-                                           // index, not a cycle early from the F3-enqueue mux (WithBoomTimingRasReadF3)
-  // TimingFrontendCones (timing, WithBoomTimingFrontendCones): zero-IPC restructurings of the frontend's critical cones
-  enableTimingGHistNoFixup: Boolean = false, // F2 / F3 / L0 "successor matches" history copies dropped (no-ops)
-  enableTimingF3CheckLate: Boolean = false,  // F3RedirectReg's successor compare on registered operands, a cycle later
-  enableTimingS0NextBank: Boolean = false,   // nextBank(s0_vpc) precomputed per s0 source; f2 fall-through from s1
-  enableTimingF1GhistLate: Boolean = false,  // predictors' f1 bank-1 history shift behind the f0 -> f1 register
-  enableTimingF1GhistOH: Boolean = false,    // f1 history update / call / ret / target from a one-hot first redirect
-  enableTimingRasPushOH: Boolean = false,    // f1 / F3 RAS push addresses per slot from flops, one-hot selected
-  enableDivBusyNoKill: Boolean = false,    // TimingDivBusy (timing): DivIssueLatch's FU_DIV busy term without the live
-                                           // branch-kill check (WithBoomTimingDivBusy)
-  enableRedirectSplit: Boolean = false,    // TimingRedirectSplit (timing): one module per redirect candidate (no shared
-                                           // shifters / adders behind the E-cycle select); FTQ cut a cycle later
-                                           // (WithBoomTimingRedirectSplit)
-  enableDisLateKill: Boolean = false,      // TimingDispatchKill (timing): FastIssue's dispatch-cycle candidates select on
-                                           // dispatch-fire without the E-cycle redirect term, which kills their grants
-                                           // at the end instead (WithBoomTimingDispatchKill)
-  enableXrBranchOnly: Boolean = false,     // TimingXrBranch (timing): ExecuteRedirect's E-cycle fire from the conditional
-                                           // branch's direction compare only (no JALR target add / compare in its cone)
-                                           // (WithBoomTimingXrBranch)
-  enableMshrRawHead: Boolean = false,      // TimingMshrRawHead (timing): MSHR line-buffer drains / early restarts from the
-                                           // RPQ head without this cycle's branch kill; the D-cache response filter and
-                                           // the response queue's enqueue drop killed answers (WithBoomTimingMshrRawHead)
-  enableFwdRetryReg: Boolean = false,      // TimingFwdRetryReg (timing): the DTLB refill-bypass load retry is selected a
-                                           // cycle ahead from the PTW's next-cycle response (WithBoomTimingFwdRetryReg)
-  enableB1KillReg: Boolean = false,        // TimingB1Kill (timing): b1 masks registered from the ALUs' E-cycle brinfo; the
-                                           // AGU's b1 kill precomputed in register read (WithBoomTimingB1Kill)
-  enableLsuXcptKill: Boolean = false,      // TimingLsuXcpt (timing): the LSU's ordering-failure report drops killed loads
-                                           // per LDQ entry before its age select (WithBoomTimingLsuXcpt)
-  enableDcacheRespPort: Boolean = false,   // TimingDcacheRespPort (timing): an MSHR response takes a load-response lane only
-                                           // when that lane has no s2 request that may answer (flops; WithBoomTimingRespPort)
-  enableStldNackWb: Boolean = false,       // TimingStldNack (timing): this cycle's D-cache nack of an older load no longer
-                                           // gates the s1 store-forward search; the forward is dropped at writeback
-                                           // (WithBoomTimingStldNack)
-  enableRpqHeadReg: Boolean = false,       // TimingRpqHead (timing): each MSHR's RPQ head entry and its valid in registers
-                                           // (BranchKillableQueue headReg) (WithBoomTimingRpqHead)
-  enableLcamReg: Boolean = false,          // TimingLcamReg (timing): the LSU's s1 LDQ / STQ search address registered at the
-                                           // end of the exe stage; the release search compares on its own (WithBoomTimingLcamReg)
-  enableWakeSelEarly: Boolean = false,     // TimingWakeSel (timing): the LDQ wakeup / retry selections block their registered
-                                           // candidates, not this cycle's will_fire terms (WithBoomTimingWakeSel)
-  enableRobEmptyReg: Boolean = false,      // TimingRobEmpty (timing): dispatch's wait for an empty ROB reads a registered,
-                                           // conservative copy (empty and nothing enqueued last cycle), not the head-row
-                                           // valid mux (WithBoomTimingRobEmpty)
-  enableRenBypassValid: Boolean = false,   // TimingRenameBypass (timing): rename's output bypass of older same-group
-                                           // allocations is gated by the rename-2 valids, not dis_fire
-                                           // (WithBoomTimingRenameBypass)
-  enableDisCand: Boolean = false,          // TimingDispatchCand (timing): the int / mem IQs' dispatch logic (DC candidates,
-                                           // collapse vacancies) on the pre-hazard rename-2 valids; each lane's dis_fire
-                                           // kills at the end (WithBoomTimingDispatchCand)
-  enableIssueMux1H: Boolean = false,       // TimingIssueMux1H (timing): each issue port's uop from a one-hot AND-OR of its
-                                           // grants, not a priority chain of when blocks (WithBoomTimingIssueMux1H)
-  enableI2FBusyReg: Boolean = false,       // TimingI2FBusy (timing): FU_I2F busy from a registered, conservative copy of the
-                                           // I2F result queue's state (WithBoomTimingI2FBusy)
-  enableIqCredit: Boolean = false,         // TimingIqCredit (timing): the IQs' dispatch credit by conservation (free now +
-                                           // confirms + vacating grants - entering uops), not a popcount of every slot's
-                                           // late will_be_available (WithBoomTimingIqCredit)
-  enablePrefixSelect: Boolean = false,     // TimingPrefixSelect (timing): the IQs' oldest-first port assignment (slots, then
-                                           // dispatch-cycle candidates) as parallel prefixes instead of the serial
-                                           // per-candidate chain; same grants (WithBoomTimingPrefixSelect)
-  enableMshrFastArb: Boolean = false,      // TimingMshrFastArb (timing): the MSHR file's line-buffer read and response
-                                           // arbiters with a log-depth grant and a one-hot data mux (WithBoomTimingMshrFastArb)
-  enableTimingDivR4: Boolean = false,      // TimingDivR4 (timing): BoomMulDiv's restoring-step pairs as radix-4 digits
-                                           // (three parallel subtractions + one-hot select; WithBoomTimingDivR4)
-  enableTimingLbPrivRead: Boolean = false, // TimingLbPrivRead (timing): the MSHR line buffer in registers; each MSHR reads
-                                           // its own rows on a private mux, always ready: no read arbiter, no reads
-                                           // blocked by a grant-beat write (WithBoomTimingLbPrivRead)
-  enableTimingLdNackPrev: Boolean = false, // TimingLdNackPrev (timing): the LSU ld-ld search kills a searcher on the
-                                           // registered nack of an older load only, not this cycle's D-cache nack
-                                           // (WithBoomTimingLdNackPrev)
-  enableTimingLsuDisEarly: Boolean = false, // TimingLsuDisEarly (timing): the LSU's per-slot dispatch views (LDQ / STQ
-                                            // indices, store mask, LFST) advance on the pre-stall valids; dis_fire only
-                                            // enables each slot's writes (WithBoomTimingLsuDisEarly)
-  enableTimingTlbWaitReg: Boolean = false,  // TimingTlbWaitReg (timing): a DTLB miss's PTQ wait is written into the LDQ /
-                                            // STQ entry a cycle later from registers (WithBoomTimingTlbWaitReg)
-  enableTimingLsuAgeSel: Boolean = false,   // TimingLsuAgeSel (timing): the LSU's registered age selections as log-depth
-                                            // prefix ORs + one-hot encode (WithBoomTimingLsuAgeSel)
-  enableTimingFwdSelBlock: Boolean = false, // TimingFwdSelBlock (timing): the LDQ selections block both registered retry
-                                            // candidates, not the fire_fwd_retry-selected one (WithBoomTimingFwdSelBlock)
-  enableTimingPredWakeSlot: Boolean = false, // TimingPredWakeSlot (timing): rename's ppred_busy without this cycle's SFB
-                                             // predicate wakeup; the int IQ slot applies it (WithBoomTimingPredWakeSlot)
-  // TimingFetchLoop (timing): zero-IPC restructurings of the frontend's f1 / f2 / F3 next-PC cones (frontend fork)
-  enableTimingUbtbOH: Boolean = false,       // uBTB hit way read one-hot (no priority encode / index mux), target CS add
-  enableTimingBtbWayTarget: Boolean = false, // BTB: each way's target formed beside the tag compare, hit way selects
-  enableTimingRasPushLast: Boolean = false,  // early RAS: the f1 push is each entry's last write select
-  enableTimingS0F1Last: Boolean = false,     // f1's next PC / next bank enter s0 below only the sfence / core redirect
-  enableTimingF2CheckEq: Boolean = false,    // F2 successor check from per-candidate equalities (no PE -> compare)
-  enableTimingF3MaskFast: Boolean = false,   // F3 slot mask from a redirect-free boundary chain + first-CFI prefix OR
-  enableTimingTageF2Fast: Boolean = false,   // TAGE f2 decision: per-provider final bits, longest hit selects last
-  enableTimingRasPushNoHold: Boolean = false, // F3 RAS call push on F4's readiness without the L0 hold (no l0_mis in it)
-  enableTimingICacheCrossReg: Boolean = true, // crossing reduction / bank-0 way select before the existing S1->S2 flops
-  enableTimingTageSelect: Boolean = true,     // TAGE way / provider / alternate priority as parallel prefix selects
-  enableTimingTageSC: Boolean = false,        // SC carry-save counter sum and signed threshold tests, same F2/F3 latency
-  enableTimingTageSCFused: Boolean = false,   // Fold the SC direction threshold into its carry-save sum
-  enableTimingTageSCPrefix: Boolean = false,  // Final SC sign from a parallel carry-generate prefix
-  enableTimingTageUpdateHash: Boolean = false, // Fold the update PC/history before the existing S1->S2 registers
-  // DSE iter 34 timing pass (one WithBoomTiming<Name> mixin each, config-mixins.scala)
-  enableTimingL0MisFanout: Boolean = false, // TimingL0MisFanout (frontend): l0_mis off the F3 enqueue data select / enables
-  enableTimingSfbLate: Boolean = false,     // TimingSfbLate (frontend): F4 SFB conversion with the F3 terms last
-  enableTimingFbEnqSel: Boolean = false,    // TimingFbEnqSel (fetch buffer): enqueue positions / entry writes one-hot
-  enableTimingTageBypCmp: Boolean = false,  // TimingTageBypCmp (tage): write-bypass compares registered from the hash
-  enableTimingRasCallAddr: Boolean = false, // TimingRasCallAddr (ftq): RAS repair call address off the brupdate adder
-  enableTimingXcptOH: Boolean = false,      // TimingXcptOH (lsu): ordering-failure report one-hot, uop read next cycle
-  enableTimingSsWaitLfst: Boolean = false,  // TimingSsWaitLfst (lsu): store-set wait without the live-store shift
-  enableTimingRawWake: Boolean = false,     // TimingRawWake (lsu / dcache): load-response wakeup before the b1 kill
-  enableTimingBusyOH: Boolean = false,      // TimingBusyOH (rename): busy-table reads by one-hot prs decodes
-  enableTimingFastWake: Boolean = false,    // TimingFastWake (issue): int IQ fast-wakeup valid beside the grant
-  enableTimingSlotP3: Boolean = false,      // TimingSlotP3 (issue): int / mem IQ slots' p3 tied off, ppred per candidate
-  enableTimingIssFuMask: Boolean = false,   // TimingIssFuMask (core): TMA issued-mul / div terms from a registered mask
-  enableTimingStdWake: Boolean = false,     // TimingStdWake (core): int STD wakeup valid without the STD kill chain
   enableFastLoadUse: Boolean = false, // ConfirmedLoadWake owns the special load ports by default
   enableCommitMapTable: Boolean = false,
   enableFastPNR: Boolean = false,
@@ -231,7 +116,6 @@ case class BoomCoreParams(
   imulLatency: Int = 3,
   enableFastIntDiv: Boolean = true,      // FastMulDiv-R4: BoomMulDiv (fastDivUnroll quotient bits/cycle + zero-quotient early-out)
   enableDivAlignNoTail: Boolean = true, // Registered word divide-by-two response beside the iterative divider
-  enableTimingDivR4Select: Boolean = true, // Two-level final radix-4 digit data / quotient selection
   fastDivUnroll: Int = 2,                // FastMulDiv-R4: 2 = radix-4
   enableDivIssueLatch: Boolean = true,   // FastMulDiv-R4: 1-entry divide latch in front of the divider
   enableFastMul: Boolean = true,         // FastMulDiv-R4: multiplier without its input register + early MUL wakeup
@@ -586,74 +470,16 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val shwIdxBits        = log2Ceil(shwHitPredEntries max 2)  // LDQEntry.shw_idx
   require(shwHitPredEntries == 0 || (isPow2(shwHitPredEntries) && shwHitPredEntries >= 2),
     "SpecHitWake: 0 or a power-of-two number of hit counters")
-  val enableTimingRespWake    = boomParams.enableTimingRespWake // TimingRespWake (lsu.scala, ConfirmedLoadWake block)
-  val enableF3RedirectReg     = boomParams.enableF3RedirectReg  // F3RedirectReg (frontend.scala, F3 redirect block)
-  val enableRasReadF3         = boomParams.enableRasReadF3      // TimingRasReadF3 (ras.scala, frontend.scala F3 block)
-  val enableDivBusyNoKill     = boomParams.enableDivBusyNoKill  // TimingDivBusy (execution-unit.scala, DivIssueLatch)
-  val enableRedirectSplit     = boomParams.enableRedirectSplit  // TimingRedirectSplit (core.scala, fetch-target-queue.scala)
-  val enableDisLateKill       = boomParams.enableDisLateKill    // TimingDispatchKill (core.scala, issue-unit-age-ordered.scala)
-  val enableXrBranchOnly      = boomParams.enableXrBranchOnly   // TimingXrBranch (core.scala, ExecuteRedirect block)
-  val enableMshrRawHead       = boomParams.enableMshrRawHead    // TimingMshrRawHead (mshrs.scala, util.scala BranchKillableQueue)
-  val enableFwdRetryReg       = boomParams.enableFwdRetryReg && dtlbPtqEntries > 0 && usingVM // TimingFwdRetryReg (lsu.scala,
-                                                                // tlb.scala, tile.scala; rocket PTW resp_next)
-  val enableB1KillReg         = boomParams.enableB1KillReg      // TimingB1Kill (core.scala, register-read.scala,
-                                                                // functional-unit.scala MemAddrCalcUnit)
-  val enableLsuXcptKill       = boomParams.enableLsuXcptKill    // TimingLsuXcpt (lsu.scala, ordering-failure report)
-  val enableDcacheRespPort    = boomParams.enableDcacheRespPort // TimingDcacheRespPort (dcache.scala, response lanes)
-  val enableStldNackWb        = boomParams.enableStldNackWb     // TimingStldNack (lsu.scala, s1 forward search / writeback)
-  val enableRpqHeadReg        = boomParams.enableRpqHeadReg     // TimingRpqHead (mshrs.scala, util.scala BranchKillableQueue)
-  val enableLcamReg           = boomParams.enableLcamReg        // TimingLcamReg (lsu.scala, s1 LDQ / STQ searches)
-  val enableWakeSelEarly      = boomParams.enableWakeSelEarly   // TimingWakeSel (lsu.scala, LDQ wakeup / retry selections)
-  val enableRobEmptyReg       = boomParams.enableRobEmptyReg    // TimingRobEmpty (rob.scala, core.scala dispatch)
-  val enableRenBypassValid    = boomParams.enableRenBypassValid // TimingRenameBypass (rename-stage.scala outputs)
-  val enableDisCand           = boomParams.enableDisCand        // TimingDispatchCand (core.scala, issue-unit-age-ordered.scala)
-  val enableIssueMux1H        = boomParams.enableIssueMux1H     // TimingIssueMux1H (issue-unit-age-ordered.scala select)
-  val enableI2FBusyReg        = boomParams.enableI2FBusyReg     // TimingI2FBusy (execution-unit.scala, I2F queue)
-  val enableIqCredit          = boomParams.enableIqCredit       // TimingIqCredit (issue-unit-age-ordered.scala, issue-slot.scala)
-  val enablePrefixSelect      = boomParams.enablePrefixSelect   // TimingPrefixSelect (issue-unit-age-ordered.scala select)
-  val enableMshrFastArb       = boomParams.enableMshrFastArb    // TimingMshrFastArb (mshrs.scala, util.scala FastPriorityArbiter)
-  val enableTimingDivR4       = boomParams.enableTimingDivR4    // TimingDivR4 (divider.scala, functional-unit.scala DivUnit)
-  val enableTimingDivR4Select = boomParams.enableTimingDivR4Select && enableTimingDivR4 &&
-                                enableFastIntDiv && fastDivUnroll == 4 && xLen == 64
+  // Timing changes that are always built where their prerequisites hold:
+  // TimingFwdRetryReg (lsu.scala, tlb.scala, tile.scala; rocket PTW resp_next) needs the DTLB miss queue, VM and
+  // ParallelWalk (ptwLeafSlots > 0: the DTLB drives ptq_inflight_done_next only in its multi-walk mode; without it the
+  // LSU keeps the combinational refill-bypass retry);
+  // TimingDivR4Select (functional-unit.scala) needs the 64-bit radix-4 fast divider
+  val enableFwdRetryReg       = dtlbPtqEntries > 0 && usingVM && ptwLeafSlots > 0
+  val enableTimingDivR4Select = enableFastIntDiv && fastDivUnroll == 4 && xLen == 64
   // DivAlignNoTail is defined for the 64-bit, four-bit-per-cycle radix-4 fast divider.
   val enableDivAlignNoTail = boomParams.enableDivAlignNoTail && enableFastIntDiv &&
-                            fastDivUnroll == 4 && enableTimingDivR4 && xLen == 64
-  val enableTimingLbPrivRead  = boomParams.enableTimingLbPrivRead // TimingLbPrivRead (mshrs.scala BoomMSHRFile line buffer)
-  val enableTimingLdNackPrev  = boomParams.enableTimingLdNackPrev // TimingLdNackPrev (lsu.scala ld-ld search kill)
-  val enableTimingLsuDisEarly  = boomParams.enableTimingLsuDisEarly  // TimingLsuDisEarly (lsu.scala dispatch loop)
-  val enableTimingTlbWaitReg   = boomParams.enableTimingTlbWaitReg   // TimingTlbWaitReg (lsu.scala PTQ wait writes)
-  val enableTimingLsuAgeSel    = boomParams.enableTimingLsuAgeSel    // TimingLsuAgeSel (lsu.scala agePE)
-  val enableTimingFwdSelBlock  = boomParams.enableTimingFwdSelBlock  // TimingFwdSelBlock (lsu.scala sel_block)
-  val enableTimingPredWakeSlot = boomParams.enableTimingPredWakeSlot // TimingPredWakeSlot (rename-stage.scala PredRenameStage)
-  // TimingFetchLoop (frontend.scala, bpd/faubtb.scala, bpd/btb.scala, bpd/ras.scala, bpd/tage.scala)
-  val enableTimingUbtbOH       = boomParams.enableTimingUbtbOH
-  val enableTimingBtbWayTarget = boomParams.enableTimingBtbWayTarget
-  val enableTimingRasPushLast  = boomParams.enableTimingRasPushLast
-  val enableTimingS0F1Last     = boomParams.enableTimingS0F1Last
-  val enableTimingF2CheckEq    = boomParams.enableTimingF2CheckEq
-  val enableTimingF3MaskFast   = boomParams.enableTimingF3MaskFast
-  val enableTimingTageF2Fast   = boomParams.enableTimingTageF2Fast
-  val enableTimingRasPushNoHold = boomParams.enableTimingRasPushNoHold
-  val enableTimingICacheCrossReg = boomParams.enableTimingICacheCrossReg
-  val enableTimingTageSelect   = boomParams.enableTimingTageSelect
-  val enableTimingTageSC       = boomParams.enableTimingTageSC
-  val enableTimingTageSCFused  = enableTimingTageSC && boomParams.enableTimingTageSCFused
-  val enableTimingTageSCPrefix = enableTimingTageSCFused && boomParams.enableTimingTageSCPrefix
-  val enableTimingTageUpdateHash = boomParams.enableTimingTageUpdateHash
-  // DSE iter 34 timing pass
-  val enableTimingL0MisFanout = boomParams.enableTimingL0MisFanout // frontend.scala, bpd/predictor.scala
-  val enableTimingSfbLate     = boomParams.enableTimingSfbLate     // frontend.scala (F4 SFB)
-  val enableTimingFbEnqSel    = boomParams.enableTimingFbEnqSel    // fetch-buffer.scala
-  val enableTimingTageBypCmp  = boomParams.enableTimingTageBypCmp  // bpd/tage.scala
-  val enableTimingRasCallAddr = boomParams.enableTimingRasCallAddr // fetch-target-queue.scala
-  val enableTimingXcptOH      = boomParams.enableTimingXcptOH      // lsu.scala
-  val enableTimingSsWaitLfst  = boomParams.enableTimingSsWaitLfst  // lsu.scala
-  val enableTimingRawWake     = boomParams.enableTimingRawWake     // lsu.scala / dcache.scala
-  val enableTimingBusyOH      = boomParams.enableTimingBusyOH      // rename-busytable.scala / rename-stage.scala
-  val enableTimingFastWake    = boomParams.enableTimingFastWake    // issue units / core.scala
-  val enableTimingSlotP3      = boomParams.enableTimingSlotP3      // issue-slot.scala / issue units
-  val enableTimingIssFuMask   = boomParams.enableTimingIssFuMask   // core.scala (TMA counter sources)
-  val enableTimingStdWake     = boomParams.enableTimingStdWake     // core.scala
+                            fastDivUnroll == 4 && xLen == 64
   require(!enableConfirmedLoadWake || !enableFastLoadUse,
     "ConfirmedLoadWake and speculative fast load wakeup share the same issue ports")
   // FastIssue: dispatch-cycle issue (int / mem IQs: a uop whose registered busy-table operands are ready is a
@@ -774,7 +600,6 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   // their target from an early RAS copy (written by f1/f2 call pushes and mirroring every f3 RAS write). The call/ret
   // bits come from the BTB, which learns them at commit. f3 (predecode, TAGE, loop, f3 RAS) stays authoritative.
   val bpdBtbAtF1     = boomParams.bpdBtbAtF1
-  val bpdTageF3FromF2 = boomParams.bpdTageF3FromF2 // TageF3FromF2 (tage.scala, f3 directions)
   val enableSlotWayTage8 = boomParams.enableSlotWayTage8 // SlotWay8-TAGE
   require(!enableSlotWayTage8 || boomParams.enableTage8, "SlotWay8-TAGE needs TAGE8 (Tage8RasCkpt)")
   val enableTageWayVictim = boomParams.enableTageWayVictim && enableSlotWayTage8 // TageWayVictim (tage.scala TageWayTable)
@@ -797,15 +622,10 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val enableGHistStallRepair = boomParams.enableGHistStallRepair
   val enableFineGHist = boomParams.enableFineGHist         // WideFetch32
   val enableBTBFastRepair = boomParams.enableBTBFastRepair
-  // TimingFrontendCones (frontend.scala, bpd/predictor.scala, l0-fetch-cache.scala). GHistNoFixup's no-op argument
-  // needs stall repair and the early RAS (ghDiff compares ras_idx); F3CheckLate needs it and F3RedirectReg.
-  val enableTimingGHistNoFixup = boomParams.enableTimingGHistNoFixup && enableGHistStallRepair && enableEarlyRAS
-  val enableTimingF3CheckLate  = boomParams.enableTimingF3CheckLate && enableTimingGHistNoFixup &&
-                                 boomParams.enableF3RedirectReg
-  val enableTimingS0NextBank   = boomParams.enableTimingS0NextBank
-  val enableTimingF1GhistLate  = boomParams.enableTimingF1GhistLate
-  val enableTimingF1GhistOH    = boomParams.enableTimingF1GhistOH
-  val enableTimingRasPushOH    = boomParams.enableTimingRasPushOH
+  // TimingFrontendCones (frontend.scala). GHistNoFixup's no-op argument needs stall repair and the early RAS (ghDiff
+  // compares ras_idx); F3CheckLate needs it.
+  val enableTimingGHistNoFixup = enableGHistStallRepair && enableEarlyRAS
+  val enableTimingF3CheckLate  = enableTimingGHistNoFixup
   // ExecuteRedirect: E-cycle redirect for conditional mispredicts, b1 for JALRs and uncovered branches, stock b2 last.
   // The E/b1 paths read the two oldest register-read branch candidates' FTQ data on get_pc(2)/(3).
   val enableEarlyRedirect    = boomParams.enableEarlyRedirect || boomParams.enableExecuteRedirect

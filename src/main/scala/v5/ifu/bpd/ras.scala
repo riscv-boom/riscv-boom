@@ -67,31 +67,20 @@ class BoomRAS(implicit p: Parameters) extends BoomModule()(p)
     if (kk == 0) i else Mux(i >= kk.U, i - kk.U, i + (nRasEntries - kk).U)(log2Ceil(nRasEntries)-1, 0)
   }
 
-  // Every write of this cycle (push, or the repair's K + 1 writes), for the registered read's same-cycle bypass
+  // Every write of this cycle (push, or the repair's K + 1 writes)
   val push_valid = io.write_valid && !io.repair_valid
   val writes: Seq[(Bool, UInt, UInt)] =
     Seq((push_valid, io.write_idx, io.write_addr)) ++
     (0 until K).map(k => (io.repair_valid, idxSub(io.repair_idx, k), io.repair_addrs(k))) ++
     Seq((io.repair_valid && io.repair_call_valid, WrapInc(io.repair_idx, nRasEntries), io.repair_call_addr))
-  def readBypassed(ri: UInt): UInt = {
-    val hits = writes.map { case (v, i, _) => v && i === ri }
-    Mux(RegNext(hits.reduce(_||_)), RegNext(PriorityMux(hits, writes.map(_._3))), RegNext(ras(ri)))
-  }
 
   io.read_ckpt := DontCare
-  if (enableRasReadF3) {
-    // TimingRasReadF3: io.read_idx is the F3 packet's registered read index (frontend.scala), read combinationally in
-    // F3. The array then holds every write up to last cycle, which is what the registered read of last cycle's index
-    // plus its same-cycle write bypass returned; the F3-enqueue mux (late through L0RegEntry's l0_mis) leaves the read.
-    io.read_addr := ras(io.read_idx)
-    for (k <- 1 until K) {
-      io.read_ckpt(k-1) := ras(idxSub(io.read_idx, k))
-    }
-  } else {
-    io.read_addr := readBypassed(io.read_idx)
-    for (k <- 1 until K) {
-      io.read_ckpt(k-1) := readBypassed(idxSub(io.read_idx, k))
-    }
+  // TimingRasReadF3: io.read_idx is the F3 packet's registered read index (frontend.scala), read combinationally in
+  // F3. The array then holds every write up to last cycle; the F3-enqueue mux (late through L0RegEntry's l0_mis)
+  // leaves the read.
+  io.read_addr := ras(io.read_idx)
+  for (k <- 1 until K) {
+    io.read_ckpt(k-1) := ras(idxSub(io.read_idx, k))
   }
 
   if (enableEarlyRAS) {
@@ -101,33 +90,20 @@ class BoomRAS(implicit p: Parameters) extends BoomModule()(p)
     val early_ras = Reg(Vec(nRasEntries, UInt(vaddrBitsExtended.W)))
     io.f1_read_addr := early_ras(io.f1_read_idx)
     io.f2_read_addr := early_ras(io.f2_read_idx)
-    if (enableTimingRasPushLast) {
-      // TimingRasPushLast (timing): the f1 push (spec_write(0), whose valid follows the late f1 call prediction) is each
-      // entry's last select. The writes that win over it (the f3 writes, the last one first, then the f2 push) give the
-      // entry an early hit and data; the f1 push takes the entry only when none of them does. Same priority as below.
-      val sw0 = io.spec_write(0)
-      val sw1 = io.spec_write(1)
-      for (e <- 0 until nRasEntries) {
-        val oth     = writes.reverse.map { case (v, i, a) => (v && i === e.U, a) } :+
-                      ((sw1.valid && sw1.bits.idx === e.U, sw1.bits.addr))
-        val othHit  = oth.map(_._1).reduce(_||_)
-        val othData = PriorityMux(oth.map(_._1), oth.map(_._2))
-        when (sw0.valid && sw0.bits.idx === e.U && !othHit) {
-          early_ras(e) := sw0.bits.addr
-        } .elsewhen (othHit) {
-          early_ras(e) := othData
-        }
-      }
-    } else {
-      for (i <- 0 until 2) {
-        when (io.spec_write(i).valid) {
-          early_ras(io.spec_write(i).bits.idx) := io.spec_write(i).bits.addr
-        }
-      }
-      for ((v, i, a) <- writes) {
-        when (v) {
-          early_ras(i) := a
-        }
+    // TimingRasPushLast (timing): the f1 push (spec_write(0), whose valid follows the late f1 call prediction) is each
+    // entry's last select. The writes that win over it (the f3 writes, the last one first, then the f2 push) give the
+    // entry an early hit and data; the f1 push takes the entry only when none of them does.
+    val sw0 = io.spec_write(0)
+    val sw1 = io.spec_write(1)
+    for (e <- 0 until nRasEntries) {
+      val oth     = writes.reverse.map { case (v, i, a) => (v && i === e.U, a) } :+
+                    ((sw1.valid && sw1.bits.idx === e.U, sw1.bits.addr))
+      val othHit  = oth.map(_._1).reduce(_||_)
+      val othData = PriorityMux(oth.map(_._1), oth.map(_._2))
+      when (sw0.valid && sw0.bits.idx === e.U && !othHit) {
+        early_ras(e) := sw0.bits.addr
+      } .elsewhen (othHit) {
+        early_ras(e) := othData
       }
     }
   } else {

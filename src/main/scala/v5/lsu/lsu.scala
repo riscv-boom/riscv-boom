@@ -422,7 +422,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val stdw_srcs = WireInit(VecInit(Seq.fill(memWidth + 1 + numStdPorts)(0.U.asTypeOf(Valid(UInt(stqAddrSz.W))))))
   def fwdWaitingSel(e: LDQEntry): Bool =
     if (!enableFwdWake) false.B
-    else if (!enableWakeSelEarly) fwdWaiting(e)
     else e.fwd_wait && e.st_dep_mask(e.fwd_wait_idx) && !stq(e.fwd_wait_idx).bits.data.valid &&
          !stdw_srcs.map(d => d.valid && d.bits === e.fwd_wait_idx).reduce(_||_)
 
@@ -508,8 +507,8 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     val dis_ld_val_early = io.core.dis_uops_valid_early(w) && io.core.dis_uops(w).bits.uses_ldq && !io.core.dis_uops(w).bits.exception
     val dis_st_val_early = io.core.dis_uops_valid_early(w) && io.core.dis_uops(w).bits.uses_stq && !io.core.dis_uops(w).bits.exception
     // TimingLsuDisEarly: the valids this slot's successors' views advance on
-    val dis_ld_adv = if (enableTimingLsuDisEarly) dis_ld_val_early else dis_ld_val
-    val dis_st_adv = if (enableTimingLsuDisEarly) dis_st_val_early else dis_st_val
+    val dis_ld_adv = dis_ld_val_early
+    val dis_st_adv = dis_st_val_early
     // OrderGuard2 (store sets): the dispatching uop's store set and the set's last dispatched store
     val ss_idx  = ssitIdx(io.core.dis_uops(w).bits.debug_pc)
     val ss_hit  = enableStoreSets.B && ssit_valid(ss_idx)
@@ -521,13 +520,10 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     // then), and an entry from an earlier slot of this group is that slot's tail index, live by construction and never
     // stq_head while clear_store (the head is then valid, and dispatch keeps an entry free). So the live bit is only
     // missing for the store draining this cycle. Same value for every firing load (assert).
-    val ss_wait = if (enableTimingSsWaitLfst) ss_hit && ss_lfst.valid && !(clear_store && ss_lfst.bits === stq_head)
-                  else ss_hit && ss_lfst.valid && next_live_store_mask(ss_lfst.bits)
-    if (enableTimingSsWaitLfst) {
-      assert(!(dis_ld_val && ss_hit && ss_lfst.valid) ||
-             (next_live_store_mask(ss_lfst.bits) === !(clear_store && ss_lfst.bits === stq_head)),
-             "[lsu] TimingSsWaitLfst: a valid LFST entry must name a live store")
-    }
+    val ss_wait = ss_hit && ss_lfst.valid && !(clear_store && ss_lfst.bits === stq_head)
+    assert(!(dis_ld_val && ss_hit && ss_lfst.valid) ||
+           (next_live_store_mask(ss_lfst.bits) === !(clear_store && ss_lfst.bits === stq_head)),
+           "[lsu] TimingSsWaitLfst: a valid LFST entry must name a live store")
     when (dis_ld_val)
     {
       ldq(ld_enq_idx).valid                := true.B
@@ -581,14 +577,12 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     ss_new.valid   := true.B
     ss_new.bits    := st_enq_idx
     lfst_view = VecInit((0 until numStoreSets).map(k => Mux(ss_st_write && ss_id === k.U, ss_new, lfst_view(k))))
-    if (enableTimingLsuDisEarly) {
-      // TimingLsuDisEarly: the dispatched chains (a firing slot's st_enq_idx / ld_enq_idx are its dispatched ones)
-      val ss_st_write_d = dis_st_val && ss_hit && !io.core.dis_uops(w).bits.is_fence && !io.core.dis_uops(w).bits.is_amo
-      lfst_view_d = VecInit((0 until numStoreSets).map(k => Mux(ss_st_write_d && ss_id === k.U, ss_new, lfst_view_d(k))))
-      ld_enq_idx_d = Mux(dis_ld_val, WrapInc(ld_enq_idx, numLdqEntries), ld_enq_idx_d)
-      next_live_store_mask_d = Mux(dis_st_val, next_live_store_mask_d | (1.U << st_enq_idx), next_live_store_mask_d)
-      st_enq_idx_d = Mux(dis_st_val, WrapInc(st_enq_idx, numStqEntries), st_enq_idx_d)
-    }
+    // TimingLsuDisEarly: the dispatched chains (a firing slot's st_enq_idx / ld_enq_idx are its dispatched ones)
+    val ss_st_write_d = dis_st_val && ss_hit && !io.core.dis_uops(w).bits.is_fence && !io.core.dis_uops(w).bits.is_amo
+    lfst_view_d = VecInit((0 until numStoreSets).map(k => Mux(ss_st_write_d && ss_id === k.U, ss_new, lfst_view_d(k))))
+    ld_enq_idx_d = Mux(dis_ld_val, WrapInc(ld_enq_idx, numLdqEntries), ld_enq_idx_d)
+    next_live_store_mask_d = Mux(dis_st_val, next_live_store_mask_d | (1.U << st_enq_idx), next_live_store_mask_d)
+    st_enq_idx_d = Mux(dis_st_val, WrapInc(st_enq_idx, numStqEntries), st_enq_idx_d)
 
     ld_enq_idx = Mux(dis_ld_adv, WrapInc(ld_enq_idx, numLdqEntries),
                                  ld_enq_idx)
@@ -605,12 +599,12 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   }
 
   // TimingLsuDisEarly: the tails, the live store mask (below) and the LFST from the dispatched chains
-  val st_enq_idx_disp       = if (enableTimingLsuDisEarly) st_enq_idx_d else st_enq_idx
-  val next_live_store_disp  = if (enableTimingLsuDisEarly) next_live_store_mask_d else next_live_store_mask
-  ldq_tail := (if (enableTimingLsuDisEarly) ld_enq_idx_d else ld_enq_idx)
+  val st_enq_idx_disp       = st_enq_idx_d
+  val next_live_store_disp  = next_live_store_mask_d
+  ldq_tail := ld_enq_idx_d
   stq_tail := st_enq_idx_disp
-  val lfst_dispatched = if (enableTimingLsuDisEarly) lfst_view_d else lfst_view // OrderGuard2: registered (with drain /
-                                                                                 // branch-kill invalidations) at the end
+  val lfst_dispatched = lfst_view_d // OrderGuard2: registered (with drain /
+                                   // branch-kill invalidations) at the end
 
   io.dmem.force_order   := io.core.fence_dmem
   io.core.fencei_rdy    := !stq_nonempty && io.dmem.ordered
@@ -698,12 +692,12 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // virtual one, so the only re-fire this excludes that block_load_mask would not is a candidate that loses lsu_sched
   // (it is picked again a cycle later); can_fire_* still checks the p1 / p2 block masks (driven below ldq_wakeup_idx)
   val sel_block = WireInit(VecInit(Seq.fill(numLdqEntries)(false.B)))
-  def selBlock(i: Int): Bool = if (enableWakeSelEarly) sel_block(i) else block_load_mask(i)
+  def selBlock(i: Int): Bool = sel_block(i)
 
   // TimingLsuAgeSel (timing): AgePriorityEncoder's function (the lowest candidate at or above head, else the lowest
   // one; n-1 with none) from log-depth prefix ORs and a one-hot encode, instead of its 2n-deep priority-mux chain, for
   // the registered LDQ wakeup / retry / refill-bypass and STA retry selections. Same choices, no IPC cost.
-  def agePE(in: Seq[Bool], head: UInt): UInt = if (!enableTimingLsuAgeSel) AgePriorityEncoder(in, head) else {
+  def agePE(in: Seq[Bool], head: UInt): UInt = {
     val n = in.size
     def firstOH(v: Seq[Bool]): UInt = { // the lowest set bit, one-hot
       var p = v.toIndexedSeq
@@ -781,8 +775,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val tw_full   = Reg(Vec(memWidth, Bool()))
   val tw_hold   = widthMap(w => tlbWaiting(tw_wait(w), tw_widx(w), tw_full(w)))
   def stq_tw_pend(i: Int): Bool =
-    if (enableTimingTlbWaitReg) (0 until memWidth).map(w => tw_st_v(w) && tw_hold(w) && tw_st_idx(w) === i.U).reduce(_||_)
-    else false.B
+    (0 until memWidth).map(w => tw_st_v(w) && tw_hold(w) && tw_st_idx(w) === i.U).reduce(_||_)
   stq_retry_idx := agePE((0 until numStqEntries).map(i => { // TimingLsuAgeSel: agePE
     val e = stq(i).bits
     e.addr.valid && e.addr_is_virtual &&
@@ -850,24 +843,22 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   }
   // TimingWakeSel: the wakeup selection found a candidate (ldq_wakeup_fwd is a subset of ldq_wakeup_elig)
   val ldq_wakeup_sel_q = RegNext(ldq_wakeup_elig.reduce(_||_), false.B)
-  if (enableWakeSelEarly) {
-    // A registered index blocks its entry only when its selection had a candidate: an empty selection's index is the
-    // encoder's default n-1, and blocking that entry would keep LDQ entry n-1 out of every selection while any other
-    // load is eligible (an oldest load there starves behind younger same-address loads, which its LD-LD kill keeps
-    // eligible: a livelock). The valid bits are flops, like the indices.
-    val retry_sel_v = fire_fwd_retry || ldq_retry_sel_q // ldq_retry_idx's selection (fire_fwd_retry: a real candidate)
-    for (i <- 0 until numLdqEntries) {
-      // the retry slot's entry: registered with TimingFwdRetryReg (else both candidates, keeping the PTW response out)
-      // TimingFwdSelBlock (timing): both registered retry candidates (oldest-first and refill-bypass), not the retry
-      // slot's entry ldq_retry_idx: its fire_fwd_retry select (ldq_fwd_go, high fanout) left the candidate masks, and so
-      // the four selections. The oldest-first candidate is also blocked in a refill-bypass cycle, where it loses the
-      // slot: it is picked a cycle later (once per completed walk with a waiting load).
-      sel_block(i) := ((bf_due || ldq_wakeup_sel_q) && ldq_wakeup_idx === i.U) ||
-                      (if (enableTimingFwdSelBlock && enableFwdRetryReg)
-                         (ldq_retry_sel_q && ldq_retry_idx_q === i.U) || (ldq_fwd_go && ldq_fwd_idx === i.U)
-                       else if (enableFwdRetryReg || !ldqFwdRetry) retry_sel_v && ldq_retry_idx === i.U
-                       else (ldq_retry_sel_q && ldq_retry_idx_q === i.U) || (ldq_fwd_valid && ldq_fwd_idx === i.U))
-    }
+  // A registered index blocks its entry only when its selection had a candidate: an empty selection's index is the
+  // encoder's default n-1, and blocking that entry would keep LDQ entry n-1 out of every selection while any other
+  // load is eligible (an oldest load there starves behind younger same-address loads, which its LD-LD kill keeps
+  // eligible: a livelock). The valid bits are flops, like the indices.
+  val retry_sel_v = fire_fwd_retry || ldq_retry_sel_q // ldq_retry_idx's selection (fire_fwd_retry: a real candidate)
+  for (i <- 0 until numLdqEntries) {
+    // the retry slot's entry: registered with TimingFwdRetryReg (else both candidates, keeping the PTW response out)
+    // TimingFwdSelBlock (timing): both registered retry candidates (oldest-first and refill-bypass), not the retry
+    // slot's entry ldq_retry_idx: its fire_fwd_retry select (ldq_fwd_go, high fanout) left the candidate masks, and so
+    // the four selections. The oldest-first candidate is also blocked in a refill-bypass cycle, where it loses the
+    // slot: it is picked a cycle later (once per completed walk with a waiting load).
+    sel_block(i) := ((bf_due || ldq_wakeup_sel_q) && ldq_wakeup_idx === i.U) ||
+                    (if (enableFwdRetryReg)
+                       (ldq_retry_sel_q && ldq_retry_idx_q === i.U) || (ldq_fwd_go && ldq_fwd_idx === i.U)
+                     else if (enableFwdRetryReg || !ldqFwdRetry) retry_sel_v && ldq_retry_idx === i.U
+                     else (ldq_retry_sel_q && ldq_retry_idx_q === i.U) || (ldq_fwd_valid && ldq_fwd_idx === i.U))
   }
 
   // -----------------------
@@ -903,7 +894,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // mispredicts included), so its kill here is always false; the unit's valid carries the kill (core.scala)
   for (k <- 0 until numStdPorts) {
     val sd = io.core.int_stdata(k)
-    stdw_srcs(memWidth + 1 + k).valid := sd.valid && (enableTimingStdWake.B || !IsKilledByBranch(io.core.brupdate, sd.bits.uop)) && !io.core.exception
+    stdw_srcs(memWidth + 1 + k).valid := sd.valid && !io.core.exception
     stdw_srcs(memWidth + 1 + k).bits  := sd.bits.uop.stq_idx
   }
 
@@ -1317,7 +1308,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // tlbWaiting does (after the completion clears above: last connect). In between the entry has its address and
   // addr_is_virtual but no wait: a load is held off every selection by its p1 block mask (it fired last cycle), a
   // store by stq_tw_pend. A killed entry is invalid then and is not written (it is reallocated only after that).
-  if (dtlbPtqOn && enableTimingTlbWaitReg) {
+  if (dtlbPtqOn) {
     for (w <- 0 until memWidth) {
       tw_ld_v(w)   := will_fire_load_incoming(w) || will_fire_load_retry(w)
       tw_ld_idx(w) := Mux(will_fire_load_incoming(w), ldq_incoming_idx(w), ldq_retry_idx)
@@ -1467,12 +1458,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       ldq(ldq_idx).bits.uop.pdst            := exe_tlb_uop(w).pdst
       ldq(ldq_idx).bits.addr_is_virtual     := exe_tlb_miss(w)
       ldq(ldq_idx).bits.addr_is_uncacheable := exe_tlb_uncacheable(w) && !exe_tlb_miss(w)
-      if (dtlbPtqOn && !enableTimingTlbWaitReg) { // DTLBMissQueue: a genuine miss waits on its PTQ entry (or on any
-                                                  // completion when the PTQ was full); TimingTlbWaitReg: a cycle later
-        ldq(ldq_idx).bits.tlb_wait      := exe_tlb_wait(w)
-        ldq(ldq_idx).bits.tlb_wait_idx  := dtlb.io.ptq_wait(w).bits
-        ldq(ldq_idx).bits.tlb_wait_full := exe_tlb_wait_full(w)
-      }
 
       assert(!(will_fire_load_incoming(w) && ldq_incoming_e(w).bits.addr.valid),
         "[lsu] Incoming load is overwriting a valid address")
@@ -1488,11 +1473,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       stq(stq_idx).bits.uop.pdst   := exe_tlb_uop(w).pdst // Needed for AMOs
       stq(stq_idx).bits.addr_is_virtual := exe_tlb_miss(w)
       stq(stq_idx).bits.addr_is_uncacheable := exe_tlb_uncacheable(w) && !exe_tlb_miss(w) // LSQRelief (B)
-      if (dtlbPtqOn && !enableTimingTlbWaitReg) { // DTLBMissQueue (TimingTlbWaitReg: a cycle later, above)
-        stq(stq_idx).bits.tlb_wait      := exe_tlb_wait(w)
-        stq(stq_idx).bits.tlb_wait_idx  := dtlb.io.ptq_wait(w).bits
-        stq(stq_idx).bits.tlb_wait_full := exe_tlb_wait_full(w)
-      }
 
       assert(!(will_fire_sta_incoming(w) && stq_incoming_e(w).bits.addr.valid),
         "[lsu] Incoming store is overwriting a valid address")
@@ -1522,7 +1502,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // STD would write it; it needs none of the TLB, LCAM, D-cache or ROB-port resources, so it is never refused
   for (k <- 0 until numStdPorts) {
     val sd      = io.core.int_stdata(k)
-    val sd_fire = sd.valid && (enableTimingStdWake.B || !IsKilledByBranch(io.core.brupdate, sd.bits.uop)) && !io.core.exception
+    val sd_fire = sd.valid && !io.core.exception
     when (sd_fire) {
       val sidx = sd.bits.uop.stq_idx
       stq(sidx).bits.data.valid := true.B
@@ -1578,9 +1558,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
   val mem_tlb_miss             = RegNext(exe_tlb_miss)
   val mem_tlb_uncacheable      = RegNext(exe_tlb_uncacheable)
-  // LSQRelief (C): a yielding load's searches (lcam_addr) and forward (wb_forward_ld_addr) use its own translated
-  // address; pipe 0's D-cache request that cycle is the store commit's
-  val mem_paddr                = RegNext(widthMap(w => Mux(exe_yield(w), exe_tlb_paddr(w), dmem_req(w).bits.addr)))
   val mem_ld_sleep             = RegNext(exe_ld_sleep) // OrderGuard2
 
   // OrderGuard2 (fast STA retry): a retry that missed the DTLB marks its store tlb_retry_wait; the cycle after any
@@ -1682,7 +1659,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // the data-write cycle); rob.scala asserts on a second clear.
   for (k <- 0 until numStdPorts) {
     val sd           = io.core.int_stdata(k)
-    val sd_fired     = RegNext(sd.valid && (enableTimingStdWake.B || !IsKilledByBranch(io.core.brupdate, sd.bits.uop)) && !io.core.exception, false.B)
+    val sd_fired     = RegNext(sd.valid && !io.core.exception, false.B)
     val sd_uop       = RegNext(UpdateBrMask(io.core.brupdate, sd.bits.uop))
     val std_clr_valid   = RegInit(false.B)
     val std_clr_rob_idx = Reg(UInt(robAddrSz.W))
@@ -1734,11 +1711,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                                               will_fire_sta_retry(w) || exe_yield(w),
                                               exe_tlb_paddr(w), dmem_req(w).bits.addr)))
   val rel_addr_q  = RegNext(io.dmem.release.bits.address)
-  val lcam_addr  = if (enableLcamReg) lcam_addr_q else
-                   widthMap(w => Mux(fired_stad_incoming(w) || fired_sta_incoming(w) || fired_sta_retry(w),
-                                     RegNext(exe_tlb_paddr(w)),
-                                     Mux(fired_release(w), RegNext(io.dmem.release.bits.address),
-                                         mem_paddr(w))))
+  val lcam_addr  = lcam_addr_q
   val lcam_uop   = widthMap(w => Mux(do_st_search(w), mem_stq_e(w).bits.uop,
                                  Mux(do_ld_search(w), mem_ldq_e(w).bits.uop, NullMicroOp)))
 
@@ -1780,8 +1753,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // TimingStldNack: a forward that the LD-LD search below stops for an older load nacked this cycle (s1_nack_fwd_kill)
   // is dropped here, at the writeback register, instead of through can_forward in the s1 search
   val s1_nack_fwd_kill    = WireInit(widthMap(w => false.B))
-  val wb_forward_valid    = RegNext(if (enableStldNackWb) widthMap(w => mem_forward_valid(w) && !s1_nack_fwd_kill(w))
-                                    else mem_forward_valid)
+  val wb_forward_valid    = RegNext(widthMap(w => mem_forward_valid(w) && !s1_nack_fwd_kill(w)))
   val wb_forward_ldq_idx  = RegNext(mem_forward_ldq_idx)
   val wb_forward_ld_addr  = RegNext(mem_forward_ld_addr)
   val wb_forward_stq_idx  = RegNext(mem_forward_stq_idx)
@@ -1799,8 +1771,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
     val block_addr_matches = widthMap(w => lcam_addr(w) >> blockOffBits === l_addr >> blockOffBits)
     val dword_addr_matches = widthMap(w => block_addr_matches(w) && lcam_addr(w)(blockOffBits-1,3) === l_addr(blockOffBits-1,3))
-    val rel_addr_matches   = widthMap(w => if (enableLcamReg) rel_addr_q >> blockOffBits === l_addr >> blockOffBits
-                                           else block_addr_matches(w)) // TimingLcamReg: the release's own compare
+    val rel_addr_matches   = widthMap(w => rel_addr_q >> blockOffBits === l_addr >> blockOffBits) // TimingLcamReg: the release's own compare
     val mask_match   = widthMap(w => (l_mask & lcam_mask(w)) === l_mask)
     val mask_overlap = widthMap(w => (l_mask & lcam_mask(w)).orR)
 
@@ -1849,7 +1820,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
           // The load is older, and either it hasn't executed, it was nacked, or it is ignoring its response
           // we need to kill ourselves, and prevent forwarding
           val older_nacked_prev = RegNext(nacking_loads(i))
-          val older_nacked = nacking_loads(i) || older_nacked_prev
           // ReplayWake (A): an older load executing in s1 this cycle (its dcache request was accepted at s0, so both
           // read the cache in the same cycle or miss into the same line) does not kill this one. If the older one is
           // killed or nacked later and re-executes, its own search (searcher_is_older above) fails this load when the
@@ -1863,17 +1833,16 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
           // an older load executing in s1 (older_parallel): when the nacked load re-executes, its own search
           // (searcher_is_older) fails this one if the line was observed in between. Forwarding still stops for it
           // (can_forward / TimingStldNack's s1_nack_fwd_kill below are unchanged).
-          val older_nacked_kill = if (enableTimingLdNackPrev) older_nacked_prev else older_nacked
-          when (older_pending || older_nacked_kill) {
+          when (older_pending || older_nacked_prev) {
             s1_set_execute(lcam_ldq_idx(w))    := false.B
             io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
           }
           // TimingStldNack: this cycle's nack (nacking_loads, the D-cache's s2 decision) stops the forward at writeback
           // (s1_nack_fwd_kill); can_forward, which gates the whole s1 forward search, sees only the registered nack
-          when (older_pending || (if (enableStldNackWb) older_nacked_prev else older_nacked)) {
+          when (older_pending || older_nacked_prev) {
             can_forward(w)                     := false.B
           }
-          if (enableStldNackWb) { when (nacking_loads(i)) { s1_nack_fwd_kill(w) := true.B } }
+          when (nacking_loads(i)) { s1_nack_fwd_kill(w) := true.B }
         }
       }
     }
@@ -1893,54 +1862,20 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                              stq(i).bits.addr.valid && stq(i).bits.addr_is_virtual &&
                              (s_addr(corePgIdxBits-1,3) === lcam_addr(w)(corePgIdxBits-1,3)))
     val write_mask = GenByteMask(s_addr, s_uop.mem_size)
-    if (enableStldNackWb) {
-      // TimingStldNack: the same matches as below, with ldst_addr_matches built without can_forward (it reaches
-      // the forwarding age logic, the STQ muxes and the wait_st / fwd_wait updates). A full byte-mask match always
-      // overlaps (lcam_mask is never 0), so a forwardable store is an overlapping physical match either way.
-      for (w <- 0 until memWidth) {
-        when (do_ld_search(w) && stq(i).valid && lcam_st_dep_mask(w)(i)) {
-          val overlap = (lcam_mask(w) & write_mask) =/= 0.U
-          when ((overlap && (dword_addr_matches(w) || virt_dword_matches(w))) || s_uop.is_fence || s_uop.is_amo) {
-            ldst_addr_matches(w)(i)            := true.B
-            io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
-            s1_set_execute(lcam_ldq_idx(w))    := false.B
-          }
-          when (overlap && ((lcam_mask(w) & write_mask) === lcam_mask(w)) && !s_uop.is_fence && !s_uop.is_amo &&
-                dword_addr_matches(w) && can_forward(w)) {
-            ldst_forward_matches(w)(i)         := true.B
-          }
+    // TimingStldNack: ldst_addr_matches is built without can_forward (it reaches the forwarding age logic, the STQ
+    // muxes and the wait_st / fwd_wait updates). A full byte-mask match always overlaps (lcam_mask is never 0), so a
+    // forwardable store is an overlapping physical match.
+    for (w <- 0 until memWidth) {
+      when (do_ld_search(w) && stq(i).valid && lcam_st_dep_mask(w)(i)) {
+        val overlap = (lcam_mask(w) & write_mask) =/= 0.U
+        when ((overlap && (dword_addr_matches(w) || virt_dword_matches(w))) || s_uop.is_fence || s_uop.is_amo) {
+          ldst_addr_matches(w)(i)            := true.B
+          io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
+          s1_set_execute(lcam_ldq_idx(w))    := false.B
         }
-      }
-    } else {
-      for (w <- 0 until memWidth) {
-        when (do_ld_search(w) && stq(i).valid && lcam_st_dep_mask(w)(i)) {
-          when (((lcam_mask(w) & write_mask) === lcam_mask(w)) && !s_uop.is_fence && !s_uop.is_amo && dword_addr_matches(w) && can_forward(w))
-          {
-            ldst_addr_matches(w)(i)            := true.B
-            ldst_forward_matches(w)(i)         := true.B
-            io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
-            s1_set_execute(lcam_ldq_idx(w))    := false.B
-          }
-            .elsewhen (((lcam_mask(w) & write_mask) =/= 0.U) && dword_addr_matches(w))
-          {
-            ldst_addr_matches(w)(i)            := true.B
-            io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
-            s1_set_execute(lcam_ldq_idx(w))    := false.B
-          }
-            .elsewhen (((lcam_mask(w) & write_mask) =/= 0.U) && virt_dword_matches(w))
-          {
-            // OrderGuard2 (guard): a conflict without forwarding, like a partial overlap; the load sleeps on this
-            // store (set after forwarding_idx below) until it translates
-            ldst_addr_matches(w)(i)            := true.B
-            io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
-            s1_set_execute(lcam_ldq_idx(w))    := false.B
-          }
-            .elsewhen (s_uop.is_fence || s_uop.is_amo)
-          {
-            ldst_addr_matches(w)(i)            := true.B
-            io.dmem.s1_kill(w)                 := mem_ld_sent(w) // LSQRelief (C): was RegNext(dmem_req_fire(w))
-            s1_set_execute(lcam_ldq_idx(w))    := false.B
-          }
+        when (overlap && ((lcam_mask(w) & write_mask) === lcam_mask(w)) && !s_uop.is_fence && !s_uop.is_amo &&
+              dword_addr_matches(w) && can_forward(w)) {
+          ldst_forward_matches(w)(i)         := true.B
         }
       }
     }
@@ -1995,7 +1930,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       val fwd_st = stq(forwarding_idx(w)).bits
       // TimingStldNack: a virtual store never forwards (dword_addr_matches needs a physical address), so with one as
       // the youngest match mem_forward_stalled is just "any address match"; this keeps the forward decision off it
-      val og_stalled = if (enableStldNackWb) ldst_addr_matches(w).reduce(_||_) else mem_forward_stalled(w)
+      val og_stalled = ldst_addr_matches(w).reduce(_||_)
       when (do_ld_search(w) && og_stalled && fwd_st.addr.valid && fwd_st.addr_is_virtual) {
         ldq(lcam_ldq_idx(w)).bits.wait_st_valid := true.B
         ldq(lcam_ldq_idx(w)).bits.wait_st_idx   := forwarding_idx(w)
@@ -2084,61 +2019,45 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // the selected uop (the failed_loads -> age select -> 64-entry uop mux -> IsOlder -> kill chain into r_xcpt_valid).
   // TimingXcptOH reads the selected load's uop a cycle later, when this cycle's kill is no longer visible in its mask,
   // so it needs the kill applied here (TimingLsuXcpt's per-entry filter)
-  val xcptKill    = enableLsuXcptKill || enableTimingXcptOH
-  val failed_live = if (xcptKill) VecInit((0 until numLdqEntries).map(i =>
-                      failed_loads(i) && !IsKilledByBranch(io.core.brupdate, ldq(i).bits.uop))) else failed_loads
+  val failed_live = VecInit((0 until numLdqEntries).map(i =>
+                      failed_loads(i) && !IsKilledByBranch(io.core.brupdate, ldq(i).bits.uop)))
   val temp_bits = (VecInit(VecInit.tabulate(numLdqEntries)(i =>
     failed_live(i) && i.U >= ldq_head) ++ failed_live)).asUInt
-  val l_idx = PriorityEncoder(temp_bits)
 
   // one exception port, but multiple causes!
   // - 1) the incoming store-address finds a faulting load (it is by definition younger)
   // - 2) the incoming load or store address is excepting. It must be older and thus takes precedent.
 
   val ld_xcpt_valid = failed_live.reduce(_|_)
-  // TimingLsuXcpt: the oldest failing load's uop by a one-hot select (no encode / decode), and the choice between the
-  // two exception sources without a compare behind that select: the incoming memory exception is older than the oldest
+  // TimingLsuXcpt: the oldest failing load as a one-hot (no encode / decode), and the choice between the two
+  // exception sources without a compare behind its uop select: the incoming memory exception is older than the oldest
   // failing load iff it is older than every failing load, compared per LDQ entry beside the age select (same value)
   val l_oh_wide     = PriorityEncoderOH(temp_bits)
   val l_oh          = l_oh_wide(numLdqEntries-1, 0) | l_oh_wide(2*numLdqEntries-1, numLdqEntries)
-  val ld_xcpt_uop   = if (xcptKill) Mux1H(l_oh, ldq.map(_.bits.uop))
-                      else ldq(Mux(l_idx >= numLdqEntries.U, l_idx - numLdqEntries.U, l_idx)).bits.uop
   val mem_older_all = (0 until numLdqEntries).map(i =>
                         !failed_live(i) || IsOlder(mem_xcpt_uop.rob_idx, ldq(i).bits.uop.rob_idx, io.core.rob_head_idx))
                         .reduce(_&&_)
 
-  val use_mem_xcpt = if (xcptKill) (mem_xcpt_valid && mem_older_all) || !ld_xcpt_valid
-                     else (mem_xcpt_valid && IsOlder(mem_xcpt_uop.rob_idx, ld_xcpt_uop.rob_idx, io.core.rob_head_idx)) || !ld_xcpt_valid
+  val use_mem_xcpt = (mem_xcpt_valid && mem_older_all) || !ld_xcpt_valid
 
-  val xcpt_uop = Mux(use_mem_xcpt, mem_xcpt_uop, ld_xcpt_uop)
-
-  r_xcpt_valid := (if (xcptKill) (ld_xcpt_valid || (mem_xcpt_valid &&
-                                                               !IsKilledByBranch(io.core.brupdate, mem_xcpt_uop))) &&
-                                         !io.core.exception
-                   else (ld_xcpt_valid || mem_xcpt_valid) &&
-                        !io.core.exception &&
-                        !IsKilledByBranch(io.core.brupdate, xcpt_uop))
+  r_xcpt_valid := (ld_xcpt_valid || (mem_xcpt_valid &&
+                                     !IsKilledByBranch(io.core.brupdate, mem_xcpt_uop))) &&
+                  !io.core.exception
   // TimingXcptOH (timing): the oldest failing load is registered as its one-hot (r_xcpt_ld_oh) and its uop is read from
   // the LDQ in the report cycle, so the 64-entry uop select, the exception-source mux and the branch-mask update leave
   // the search cycle (lcam address -> CAM -> failed loads -> age select -> uop mux -> r_xcpt). Cycle-identical: the
   // report goes out in the same cycle; the entry still holds that load then (it was live, and it cannot commit before
   // the report: its searcher / failing store is older and still busy), and its mask has had this cycle's update, as
-  // the registered copy would. The memory-exception uop stays registered (r_xcpt.uop).
-  val r_xcpt_ld_oh  = if (enableTimingXcptOH) Some(Reg(UInt(numLdqEntries.W))) else None
-  val r_xcpt_use_mx = if (enableTimingXcptOH) Some(Reg(Bool())) else None
-  if (enableTimingXcptOH) {
-    r_xcpt.uop         := mem_xcpt_uop
-    r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, mem_xcpt_uop)
-    r_xcpt_ld_oh.get   := l_oh
-    r_xcpt_use_mx.get  := use_mem_xcpt
-  } else {
-    r_xcpt.uop         := xcpt_uop
-    r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, xcpt_uop)
-  }
+  // a registered copy would. The memory-exception uop stays registered (r_xcpt.uop).
+  val r_xcpt_ld_oh  = Some(Reg(UInt(numLdqEntries.W)))
+  val r_xcpt_use_mx = Some(Reg(Bool()))
+  r_xcpt.uop         := mem_xcpt_uop
+  r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, mem_xcpt_uop)
+  r_xcpt_ld_oh.get   := l_oh
+  r_xcpt_use_mx.get  := use_mem_xcpt
   r_xcpt.cause       := Mux(use_mem_xcpt, mem_xcpt_cause, MINI_EXCEPTION_MEM_ORDERING)
   r_xcpt.badvaddr    := mem_xcpt_vaddr // TODO is there another register we can use instead?
-  lx_uop := (if (enableTimingXcptOH) Mux(r_xcpt_use_mx.get, r_xcpt.uop, Mux1H(r_xcpt_ld_oh.get, ldq.map(_.bits.uop)))
-             else r_xcpt.uop)
+  lx_uop := Mux(r_xcpt_use_mx.get, r_xcpt.uop, Mux1H(r_xcpt_ld_oh.get, ldq.map(_.bits.uop)))
 
   io.core.lxcpt.valid    := r_xcpt_valid && !io.core.exception && !IsKilledByBranch(io.core.brupdate, lx_uop)
   io.core.lxcpt.bits     := r_xcpt
@@ -2325,7 +2244,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     io.core.confirmed_ld_wakeup(w).bits := 0.U
     // the wakeups that are a real ld_iresp of the lane (TimingRawWake also wakes for a branch-killed response)
     val clw_real = WireInit(io.core.confirmed_ld_wakeup(w).valid)
-    if (enableConfirmedLoadWake && enableTimingRespWake) {
+    if (enableConfirmedLoadWake) {
       // TimingRespWake: the same wakeups as tapping ld_iresp, without the LDQ uop mux on the D-cache path. A D-cache load
       // response wakes from its own uop: pdst, ldst_val, dst_rtype and the uses_* bits are its LDQ entry's, its branch
       // mask is kept current by the D-cache, which also drops killed / exception responses (dcache.scala io.lsu.resp).
@@ -2338,34 +2257,20 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       // is freed only after the branch's recovery. A store-forward that loses the lane to a killed response loses its
       // early wakeup (its writeback wakeup still comes a cycle later). Exceptions still drop it (!io.core.exception).
       val r       = io.dmem.resp(w).bits.uop
-      val r_lane  = if (enableTimingRawWake) io.dmem.resp_wake(w) else io.dmem.resp(w).valid
+      val r_lane  = io.dmem.resp_wake(w)
       val dmem_ld = r_lane && r.uses_ldq                                // ld_iresp from the D-cache (send_iresp below)
-      val r_fired = if (enableTimingRawWake) r_lane && (r.uses_ldq || (r.uses_stq && r.is_amo)) else dmem_resp_fired(w)
+      val r_fired = r_lane && (r.uses_ldq || (r.uses_stq && r.is_amo))
       val f_uop   = ldq(wb_forward_ldq_idx(w)).bits.uop
       val f_ok    = !r_fired && wb_forward_valid(w) &&                  // ld_iresp from the forward (its valid)
                     stq(wb_forward_stq_idx(w)).bits.data.valid && !IsKilledByBranch(io.core.brupdate, f_uop)
       val u       = Mux(dmem_ld, r, f_uop)
       io.core.confirmed_ld_wakeup(w).bits := u.pdst
-      if (enableTimingRawWake) {
-        def wakes(x: MicroOp): Bool = x.uses_ldq && !x.uses_stq && !x.is_amo && x.ldst_val &&
-                                      x.dst_rtype === RT_FIX && x.pdst =/= 0.U
-        io.core.confirmed_ld_wakeup(w).valid := ((dmem_ld && wakes(r)) || (f_ok && wakes(f_uop))) && !io.core.exception
-        clw_real := io.core.confirmed_ld_wakeup(w).valid && (!dmem_ld || io.dmem.resp(w).valid)
-      } else {
-        io.core.confirmed_ld_wakeup(w).valid := (dmem_ld || f_ok) &&
-          u.uses_ldq && !u.uses_stq && !u.is_amo && u.ldst_val &&
-          u.dst_rtype === RT_FIX && u.pdst =/= 0.U &&
-          !IsKilledByBranch(io.core.brupdate, u) && !io.core.exception
-      }
+      def wakes(x: MicroOp): Bool = x.uses_ldq && !x.uses_stq && !x.is_amo && x.ldst_val &&
+                                    x.dst_rtype === RT_FIX && x.pdst =/= 0.U
+      io.core.confirmed_ld_wakeup(w).valid := ((dmem_ld && wakes(r)) || (f_ok && wakes(f_uop))) && !io.core.exception
+      clw_real := io.core.confirmed_ld_wakeup(w).valid && (!dmem_ld || io.dmem.resp(w).valid)
       assert(!clw_real || (ld_iresp(w).valid && ld_iresp(w).bits.uop.pdst === u.pdst),
         "TimingRespWake: a response wakeup must be the ld_iresp of its lane")
-    } else if (enableConfirmedLoadWake) {
-      val u = ld_iresp(w).bits.uop
-      io.core.confirmed_ld_wakeup(w).bits := u.pdst
-      io.core.confirmed_ld_wakeup(w).valid := ld_iresp(w).valid &&
-        u.uses_ldq && !u.uses_stq && !u.is_amo && u.ldst_val &&
-        u.dst_rtype === RT_FIX && u.pdst =/= 0.U &&
-        !IsKilledByBranch(io.core.brupdate, u) && !io.core.exception
     }
     if (enableConfirmedLoadWake) {
       val u = ld_iresp(w).bits.uop
@@ -2847,10 +2752,8 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     // TimingXcptOH: from the registered store-search failures and store PCs (training a cycle later), so the age
     // select and the LDQ PC read are off the search cycle (its report no longer hides this training's CAM -> age
     // select -> LDQ PC read chain)
-    val trReg      = enableTimingXcptOH
-    val tr_fail    = if (trReg) RegNext(st_fail, VecInit(Seq.fill(memWidth)(VecInit(Seq.fill(numLdqEntries)(false.B)))))
-                     else st_fail
-    val tr_pcs     = if (trReg) RegNext(VecInit(lcam_uop.map(_.debug_pc))) else VecInit(lcam_uop.map(_.debug_pc))
+    val tr_fail    = RegNext(st_fail, VecInit(Seq.fill(memWidth)(VecInit(Seq.fill(numLdqEntries)(false.B)))))
+    val tr_pcs     = RegNext(VecInit(lcam_uop.map(_.debug_pc)))
     val tr_any     = widthMap(w => tr_fail(w).asUInt.orR)
     val tr_vec     = PriorityMux(tr_any, tr_fail.map(_.asUInt))
     val tr_ld_idx  = agePE(tr_vec.asBools, ldq_head) // TimingLsuAgeSel (perf_opt 0): log-depth, same index

@@ -41,7 +41,7 @@ class IssueUnitCollapsing(
   // TimingDispatchCand (int / mem IQs): the dispatch positions take the pre-hazard candidate valids (dis_early_valids);
   // a lane's dis_fire (dis_fire_late) gates only its slot write and its dispatch-cycle grant. The lanes that do not fire
   // are a suffix (prefix-OR stalls), so they never move an older lane's insert position.
-  val disCandOn = enableDisCand && (iqType == IQT_INT.litValue || iqType == IQT_MEM.litValue)
+  val disCandOn = iqType == IQT_INT.litValue || iqType == IQT_MEM.litValue
   val dis_pos_valid = (0 until dispatchWidth).map(d => if (disCandOn) io.dis_early_valids(d) else io.dis_uops(d).valid)
   if (disCandOn) {
     for (d <- 0 until dispatchWidth) {
@@ -165,7 +165,7 @@ class IssueUnitCollapsing(
   // AND its fast-wakeup fields from the slot / dispatch flops), ORed into io.iss_fast_wake beside the grants instead of
   // the core decoding them from the one-hot-muxed iss_uops after the select
   val fw_terms = Array.fill(issueWidth)(scala.collection.mutable.ArrayBuffer[Bool]())
-  val fastWakeOn = enableTimingFastWake && iqType == IQT_INT.litValue // the bypassable units are int IQ ports
+  val fastWakeOn = iqType == IQT_INT.litValue // the bypassable units are int IQ ports
   def fastWakes(u: MicroOp): Bool = u.bypassable && u.dst_rtype === RT_FIX && u.ldst_val &&
                                     !(io.ld_miss && (u.iw_p1_poisoned || u.iw_p2_poisoned))
   for (w <- 0 until issueWidth) {
@@ -218,7 +218,7 @@ class IssueUnitCollapsing(
   val dcOn = (iqType == IQT_INT.litValue && dispatchIssueIntIQ) || (iqType == IQT_MEM.litValue && dispatchIssueMemIQ)
   val dc_req = (0 until dispatchWidth).map { d =>
     val u = dis_uops(d)
-    val dis_v = if (enableDisLateKill || disCandOn) io.dis_early_valids(d) else io.dis_uops(d).valid
+    val dis_v = io.dis_early_valids(d)
     if (!dcOn) false.B
     else dis_v && !io.flush_pipeline &&
          !u.exception && !u.is_fence && !u.is_fencei && !u.is_amo && !u.is_unique &&
@@ -234,7 +234,7 @@ class IssueUnitCollapsing(
   // lower ports' results): one prefix OR per port. Two chain ports with the mem IQ's per-candidate order (steer): each
   // candidate maps the "taken" pair (T0, T1) to (T0 | a0 | a1 T1, T1 | b0 | b1 T0), a form closed under composition, so
   // the pair before every candidate is a parallel prefix of those maps. The chain stays as an assert-only reference.
-  val prefixOn = enablePrefixSelect && (!steerOn || numChainPorts == 2)
+  val prefixOn = !steerOn || numChainPorts == 2
   def excPrefixOr(g: Seq[Bool]): Seq[Bool] = {
     var p = g.toIndexedSeq
     var st = 1
@@ -389,10 +389,9 @@ class IssueUnitCollapsing(
       when (gsel) {
         issue_slots(i).grant := true.B
         io.iss_valids(w) := true.B
-        if (!enableIssueMux1H) io.iss_uops(w) := issue_slots(i).uop
       }
-      if (enableIssueMux1H) { m1h_sel(w) += gsel; m1h_uop(w) += issue_slots(i).uop }
-      if (enableIqCredit) { vac_terms(w) += gsel && issue_slots(i).vacate_ok }
+      m1h_sel(w) += gsel; m1h_uop(w) += issue_slots(i).uop
+      vac_terms(w) += gsel && issue_slots(i).vacate_ok
       if (fastWakeOn) { fw_terms(w) += gsel && fastWakes(issue_slots(i).uop) }
       port_issued(w) = taken(w)
     }
@@ -413,10 +412,9 @@ class IssueUnitCollapsing(
         when (std_sel(i)) {
           issue_slots(i).grant := true.B
           io.iss_valids(w) := true.B
-          if (!enableIssueMux1H) io.iss_uops(w) := issue_slots(i).uop
         }
-        if (enableIssueMux1H) { m1h_sel(w) += std_sel(i); m1h_uop(w) += issue_slots(i).uop }
-        if (enableIqCredit) { vac_terms(w) += std_sel(i) && issue_slots(i).vacate_ok }
+        m1h_sel(w) += std_sel(i); m1h_uop(w) += issue_slots(i).uop
+        vac_terms(w) += std_sel(i) && issue_slots(i).vacate_ok
         if (fastWakeOn) { fw_terms(w) += std_sel(i) && fastWakes(issue_slots(i).uop) }
       }
       std_taken = (std_taken zip std_sel).map { case (t, s) => t || s }
@@ -440,10 +438,10 @@ class IssueUnitCollapsing(
     // TimingDispatchKill: the candidates select on the dispatch fire without the core's E-cycle redirect (xr_fire, late
     // through redirect_flush -> dis_stalls), which kills every lane at once, so it kills the grants after the chain
     // instead: a DC candidate takes only ports left by the slot scan, and the chain ends here.
-    val dis_kill = if (enableDisLateKill) io.dis_late_kill else false.B
+    val dis_kill = io.dis_late_kill
     // TimingDispatchCand: each lane's own kill (!dis_fire, which includes the E-cycle redirect) at the end
     val dis_kill_d = (0 until dispatchWidth).map(d => if (disCandOn) !io.dis_fire_late(d) else dis_kill)
-    if (enableDisLateKill && !disCandOn) {
+    if (!disCandOn) {
       for (d <- 0 until dispatchWidth) {
         assert(io.dis_uops(d).valid === (io.dis_early_valids(d) && !io.dis_late_kill),
           "[issue] TimingDispatchKill: dis_early_valids / dis_late_kill disagree with dis_uops.valid")
@@ -464,10 +462,9 @@ class IssueUnitCollapsing(
         }
         when (gsel && !dis_kill_d(d)) {
           io.iss_valids(w) := true.B
-          if (!enableIssueMux1H) io.iss_uops(w) := u
           io.iss_dis_oh(w) := (1 << d).U(dispatchWidth.W)
         }
-        if (enableIssueMux1H) { m1h_sel(w) += gsel; m1h_uop(w) += u } // the data needs no kill
+        m1h_sel(w) += gsel; m1h_uop(w) += u // the data needs no kill
         if (fastWakeOn) { fw_terms(w) += gsel && !dis_kill_d(d) && fastWakes(u) } // iss_valids' kill
         port_issued(w) = taken(w)
       }
@@ -481,28 +478,26 @@ class IssueUnitCollapsing(
   // two counts come from flops (and the registered spec_hit_miss); only the per-port vacate ORs (after the select) and
   // the four dispatch lanes are late. Equal to the parent's count (a lane that finds no slot is counted as entering,
   // which only lowers the credit; dispatch never sends one). 
-  if (enableIqCredit) {
-    val cap = 2 * dispatchWidth
-    val cw  = log2Ceil(3 * cap + 1)
-    def satAddC(a: UInt, b: UInt): UInt = { val s = a +& b; (Mux(s > cap.U, cap.U, s))(log2Ceil(cap + 1) - 1, 0) }
-    def satCnt(bs: Seq[Bool]): UInt = {
-      def red(xs: IndexedSeq[UInt]): UInt =
-        if (xs.length == 1) xs.head else { val (lo, hi) = xs.splitAt(xs.length / 2); satAddC(red(lo), red(hi)) }
-      red(bs.map(b => Mux(b, 1.U(log2Ceil(cap + 1).W), 0.U(log2Ceil(cap + 1).W))).toIndexedSeq)
-    }
-    val free_now = satCnt(issue_slots.map(s => !s.valid))                    // flops
-    val n_conf   = satCnt(issue_slots.map(_.confirm))                        // flops + spec_hit_miss
-    val n_vac    = PopCount((0 until issueWidth).map(w =>
-                     if (vac_terms(w).nonEmpty) vac_terms(w).reduce(_||_) else false.B))
-    val n_enter  = PopCount((0 until dispatchWidth).map(d =>
-                     if (disCandOn) will_be_valid(numIssueSlots + d) && io.dis_fire_late(d)
-                     else will_be_valid(numIssueSlots + d)))
-    val avail_plus = (free_now +& n_conf) +& n_vac
-    for (w <- 0 until dispatchWidth) {
-      io.dis_uops(w).ready := RegNext(avail_plus > (n_enter +& w.U))
-      // the parent's credit (num_available, above) as the simulation reference
-      assert(io.dis_uops(w).ready === RegNext(num_available > w.U), "[issue] TimingIqCredit: credit differs from the slot count")
-    }
+  val cap = 2 * dispatchWidth
+  val cw  = log2Ceil(3 * cap + 1)
+  def satAddC(a: UInt, b: UInt): UInt = { val s = a +& b; (Mux(s > cap.U, cap.U, s))(log2Ceil(cap + 1) - 1, 0) }
+  def satCnt(bs: Seq[Bool]): UInt = {
+    def red(xs: IndexedSeq[UInt]): UInt =
+      if (xs.length == 1) xs.head else { val (lo, hi) = xs.splitAt(xs.length / 2); satAddC(red(lo), red(hi)) }
+    red(bs.map(b => Mux(b, 1.U(log2Ceil(cap + 1).W), 0.U(log2Ceil(cap + 1).W))).toIndexedSeq)
+  }
+  val free_now = satCnt(issue_slots.map(s => !s.valid))                    // flops
+  val n_conf   = satCnt(issue_slots.map(_.confirm))                        // flops + spec_hit_miss
+  val n_vac    = PopCount((0 until issueWidth).map(w =>
+                   if (vac_terms(w).nonEmpty) vac_terms(w).reduce(_||_) else false.B))
+  val n_enter  = PopCount((0 until dispatchWidth).map(d =>
+                   if (disCandOn) will_be_valid(numIssueSlots + d) && io.dis_fire_late(d)
+                   else will_be_valid(numIssueSlots + d)))
+  val avail_plus = (free_now +& n_conf) +& n_vac
+  for (w <- 0 until dispatchWidth) {
+    io.dis_uops(w).ready := RegNext(avail_plus > (n_enter +& w.U))
+    // the parent's credit (num_available, above) as the simulation reference
+    assert(io.dis_uops(w).ready === RegNext(num_available > w.U), "[issue] TimingIqCredit: credit differs from the slot count")
   }
 
   // TimingFastWake: equal to the fast-wakeup valid of the issued uop (asserted here and in core.scala)
@@ -516,15 +511,13 @@ class IssueUnitCollapsing(
 
   // TimingIssueMux1H: the issued uop of each port (no grant: the defaults' register types; every other field is 0, as
   // NullMicroOp's are or don't-care)
-  if (enableIssueMux1H) {
-    for (w <- 0 until issueWidth) {
-      if (m1h_sel(w).nonEmpty) {
-        io.iss_uops(w) := Mux1H(m1h_sel(w).toSeq, m1h_uop(w).toSeq)
-        when (!m1h_sel(w).reduce(_||_)) {
-          io.iss_uops(w).lrs1_rtype := RT_X
-          io.iss_uops(w).lrs2_rtype := RT_X
-          io.iss_uops(w).dst_rtype  := RT_X
-        }
+  for (w <- 0 until issueWidth) {
+    if (m1h_sel(w).nonEmpty) {
+      io.iss_uops(w) := Mux1H(m1h_sel(w).toSeq, m1h_uop(w).toSeq)
+      when (!m1h_sel(w).reduce(_||_)) {
+        io.iss_uops(w).lrs1_rtype := RT_X
+        io.iss_uops(w).lrs2_rtype := RT_X
+        io.iss_uops(w).dst_rtype  := RT_X
       }
     }
   }

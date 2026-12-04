@@ -162,7 +162,7 @@ class BoomMSHR(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()(p)
   // TimingRpqHead: the RPQ head entry and its valid in registers (BranchKillableQueue headReg), so the line-buffer
   // drain / late drain / early restart requests and answers start from flops, not the deq_ptr-indexed RPQ read
   val rpq = Module(new BranchKillableQueue(new BoomDCacheReqInternal, cfg.nRPQ, u => u.uses_ldq, false,
-                                           headReg = enableRpqHeadReg))
+                                           headReg = true))
   rpq.io.brupdate := io.brupdate
   rpq.io.flush  := io.exception
   assert(!(state === s_invalid && !rpq.io.empty))
@@ -367,9 +367,9 @@ class BoomMSHR(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()(p)
   // BranchKillableQueue deq.valid) sat in front of the line-buffer read arbiter, the line-buffer read, LoadGen, the
   // response arbiter and the flow response queue into the LSU / PTW / IQ wakeups; a killed answer now goes out and the
   // D-cache's io.lsu.resp filter (or the response queue's enqueue) drops it. The RPQ dequeues it as before (it is dead).
-  val rpq_head_v   = if (enableMshrRawHead) rpq.io.deq_raw_valid else rpq.io.deq.valid
+  val rpq_head_v   = rpq.io.deq_raw_valid
   val rpq_head_uop = WireInit(rpq.io.deq.bits.uop)
-  if (enableMshrRawHead) { rpq_head_uop.br_mask := rpq.io.deq_raw_mask }
+  rpq_head_uop.br_mask := rpq.io.deq_raw_mask
 
   when (state === s_invalid) {
     io.req_pri_rdy := true.B
@@ -871,39 +871,20 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
   // --------------------
   // The LineBuffer Data
   // Holds refilling lines, prefetched lines
-  // TimingLbPrivRead (timing): the line buffer in registers (lb_32x256 was the same 1W1R flop array) and each MSHR
-  // reads its own rows (lb_read.bits.id is always its own id) on a private row mux, always ready. Gone: the shared
-  // read arbiter (16-way grant + address mux), the 32:1 x 256-bit read mux, and the rule that blocked every read in a
-  // grant-beat write cycle, which put the D channel (lb_write_arb fire) in front of each line-buffer answer's
+  // TimingLbPrivRead (timing): the line buffer in registers and each MSHR reads its own rows (lb_read.bits.id is
+  // always its own id) on a private row mux, always ready: no shared read arbiter or wide read mux, and no read is
+  // blocked in a grant-beat write cycle, so the D channel (lb_write_arb fire) is not in front of a line-buffer answer's
   // io.resp.valid -> resp_arb -> flow respq -> LSU / PTW / IQ wakeup. An MSHR writes its rows only in s_refill_resp,
   // where it never reads them (the early restart answers from the beat), so no read meets a same-row write; answers
   // and line commits now also go on in grant-beat cycles.
-  val lb      = if (enableTimingLbPrivRead) None else Some(Mem(nLBEntries * cacheDataBeats, UInt(encRowBits.W)))
-  val lb_rows = if (enableTimingLbPrivRead) Some(Reg(Vec(nLBEntries * cacheDataBeats, UInt(encRowBits.W)))) else None
-  // TimingMshrFastArb: the line-buffer read and response arbiters as FastPriorityArbiters (same function: log-depth
-  // grant, one-hot data) on the MSHR answer -> line-buffer read -> response -> LSU -> IQ wakeup cone
-  val lb_read_arb_io: Option[ArbiterIO[LineBufferReadReq]] = if (enableTimingLbPrivRead) None else Some(
-    if (enableMshrFastArb) { val m = Module(new FastPriorityArbiter(new LineBufferReadReq, cfg.nMSHRs)); m.suggestName("lb_read_arb"); m.io }
-    else                   { val m = Module(new Arbiter(new LineBufferReadReq, cfg.nMSHRs));             m.suggestName("lb_read_arb"); m.io })
+  val lb_rows = Some(Reg(Vec(nLBEntries * cacheDataBeats, UInt(encRowBits.W))))
   val lb_write_arb = Module(new Arbiter(new LineBufferWriteReq, cfg.nMSHRs))
 
   lb_write_arb.io.out.ready := true.B
 
-  val lb_read_data = WireInit(0.U(encRowBits.W))
   lb_rows.foreach { rows =>
     when (lb_write_arb.io.out.fire) {
       rows(lb_write_arb.io.out.bits.lb_addr) := lb_write_arb.io.out.bits.data
-    }
-  }
-  lb_read_arb_io.foreach { lb_read_arb =>
-    lb_read_arb.out.ready := false.B
-    when (lb_write_arb.io.out.fire) {
-      lb.get.write(lb_write_arb.io.out.bits.lb_addr, lb_write_arb.io.out.bits.data)
-    } .otherwise {
-      lb_read_arb.out.ready := true.B
-      when (lb_read_arb.out.fire) {
-        lb_read_data := lb.get.read(lb_read_arb.out.bits.lb_addr)
-      }
     }
   }
   // TimingLbPrivRead: MSHR i's rows are Cat(i, offset)
@@ -929,9 +910,10 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
   val meta_read_arb  = Module(new Arbiter(new L1MetaReadReq            , cfg.nMSHRs))
   val wb_req_arb     = Module(new Arbiter(new WritebackReq(edge.bundle), cfg.nMSHRs))
   val replay_arb     = Module(new Arbiter(new BoomDCacheReqInternal    , cfg.nMSHRs))
-  val resp_arb_io: ArbiterIO[BoomDCacheResp] =                                        // TimingMshrFastArb
-    if (enableMshrFastArb) { val m = Module(new FastPriorityArbiter(new BoomDCacheResp, cfg.nMSHRs + nIOMSHRs)); m.suggestName("resp_arb"); m.io }
-    else                   { val m = Module(new Arbiter(new BoomDCacheResp, cfg.nMSHRs + nIOMSHRs));             m.suggestName("resp_arb"); m.io }
+  // TimingMshrFastArb: the response arbiter as a FastPriorityArbiter (same function: log-depth grant, one-hot data)
+  // on the MSHR answer -> response -> LSU -> IQ wakeup cone
+  val resp_arb_io: ArbiterIO[BoomDCacheResp] =
+    { val m = Module(new FastPriorityArbiter(new BoomDCacheResp, cfg.nMSHRs + nIOMSHRs)); m.suggestName("resp_arb"); m.io }
   val refill_arb     = Module(new Arbiter(new L1DataWriteReq           , cfg.nMSHRs))
 
   val commit_vals    = Wire(Vec(cfg.nMSHRs, Bool()))
@@ -992,14 +974,9 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
     replay_arb.io.in(i)     <> mshr.io.replay
     refill_arb.io.in(i)     <> mshr.io.refill
 
-    lb_read_arb_io match {
-      case Some(lb_read_arb) =>
-        lb_read_arb.in(i)      <> mshr.io.lb_read
-        mshr.io.lb_resp        := lb_read_data
-      case None =>             // TimingLbPrivRead: its own rows, never blocked
-        mshr.io.lb_read.ready  := true.B
-        mshr.io.lb_resp        := lbOwnRow(i, mshr.io.lb_read.bits.offset)
-    }
+    // TimingLbPrivRead: its own rows, never blocked
+    mshr.io.lb_read.ready      := true.B
+    mshr.io.lb_resp            := lbOwnRow(i, mshr.io.lb_read.bits.offset)
     lb_write_arb.io.in(i)      <> mshr.io.lb_write
 
     commit_vals(i)  := mshr.io.commit_val
@@ -1111,7 +1088,7 @@ class BoomMSHRFile(implicit edge: TLEdgeOut, p: Parameters) extends BoomModule()
   // TimingMshrRawHead: the MSHRs may offer a killed answer (stored branch mask); a stored one is dropped at enqueue, a
   // flowing one keeps that mask for io.lsu.resp's kill filter (dcache.scala)
   val respq = Module(new BranchKillableQueue(new BoomDCacheResp, 4, u => u.uses_ldq, flow = mshrFlowResp,
-                                             enqKill = enableMshrRawHead))
+                                             enqKill = true))
   respq.io.brupdate := io.brupdate
   respq.io.flush    := io.exception
   respq.io.enq      <> resp_arb_io.out
