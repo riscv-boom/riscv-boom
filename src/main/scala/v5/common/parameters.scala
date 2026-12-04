@@ -38,18 +38,16 @@ case class BoomCoreParams(
   numFpPhysRegisters: Int = 64,
   maxBrCount: Int = 4,
   numFetchBufferEntries: Int = 16,
-  enableFetchBufferForwarding: Boolean = true,
   enableLineCrossFetch: Boolean = true,  // SeamlessFetch: 32 B packets may cross the 64 B line (same page, next line must hit)
-  enableFBRealign: Boolean = true,       // SeamlessFetch: retire a drained partial FB row, next packet at decode lane 0
   enableFBDecodeBypass: Boolean = true, // F4DecodeBypass (fetch): the registered F4 packet fills the FB head row's free
-                                         // lanes at decode (only without flow-F4 forwarding; WithBoomF4DecodeBypass)
+                                         // lanes at decode (WithBoomF4DecodeBypass)
   // L0FetchCache (fetch): a 4 KiB virtually tagged L0 instruction store looked up with the L1I; from a frontend restart
   // until its first miss, hits go s1 -> f3 (a 2-stage fetch path)
   enableL0Fetch: Boolean = true,
   l0FetchSets: Int = 32,                 // L0FetchCache: sets per array (two arrays: even and odd 16 B banks)
   l0FetchWays: Int = 4,                  // L0FetchCache: ways (true LRU)
   // L0RegEntry (fetch): an L0 packet's first F3 cycle uses the registered f1 directions; TAGE's f2 decision checks them
-  // and holds the packet in F3 a cycle on a mismatch (WithBoomL0RegEntry; the L0 path needs it or bpdTageAtF2)
+  // and holds the packet in F3 a cycle on a mismatch (WithBoomL0RegEntry; the L0 path needs it)
   enableL0RegEntry: Boolean = true,
   enableAgePriorityIssue: Boolean = true,
   enablePrefetching: Boolean = false,
@@ -89,7 +87,7 @@ case class BoomCoreParams(
   enableF3RedirectReg: Boolean = false,    // F3RedirectReg (timing): the F3 redirect decision is registered and steers s0 the
                                            // cycle after (WithBoomTimingF3RedirectReg)
   bpdTageF3FromF2: Boolean = false,        // TageF3FromF2 (timing): TAGE's f3 directions are its f2 decision registered
-                                           // (needs that decision: bpdTageAtF2 or L0RegEntry; WithBoomTimingTageF3FromF2)
+                                           // (needs that decision: L0RegEntry; WithBoomTimingTageF3FromF2)
   enableRasReadF3: Boolean = false,        // TimingRasReadF3 (timing): the RAS is read in F3 from the registered F3 read
                                            // index, not a cycle early from the F3-enqueue mux (WithBoomTimingRasReadF3)
   // TimingFrontendCones (timing, WithBoomTimingFrontendCones): zero-IPC restructurings of the frontend's critical cones
@@ -291,7 +289,6 @@ case class BoomCoreParams(
                                            // weak u == 0 way, else any u == 0 way, from a per-table LFSR start (WithBoomTageWayVictim)
   ghistSubBankBytes: Int = 4,            // TageSC: one global-history bit per this many bytes of a predictor bank (WideFetch32: 8)
   bpdBtbAtF1: Boolean = true,     // EarlyPredict: BTB hits (+ BIM direction) drive the f1 prediction; the FA-uBTB covers BTB misses
-  bpdTageAtF2: Boolean = true,    // EarlyPredict: TAGE provider/alt-on-weak direction overrides branch slots at f2 (f3 unchanged)
   enableEarlyRAS: Boolean = true, // EarlyPredict: BTB-predicted returns read an early RAS copy at f1/f2; predicted calls push into it
   btbOffsetSz: Int = 21,          // EarlyPredict: BTB target-offset width (stock 13); farther targets use the ebtb
 
@@ -468,14 +465,9 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val maxBrCount    = boomParams.maxBrCount          // number of branches we can speculate simultaneously
   val ftqSz         = boomParams.ftq.nEntries        // number of FTQ entries
   val numFetchBufferEntries = boomParams.numFetchBufferEntries // number of instructions that stored between fetch&decode
-  val enableFetchBufferForwarding = boomParams.enableFetchBufferForwarding
   val enableLineCrossFetch = boomParams.enableLineCrossFetch // SeamlessFetch
-  // SeamlessFetch. The fetch buffer drains a partial row only on its forwarding path (WithBoomTimingFrontend), so the
-  // core must not signal a drain (dec_drain) without it
-  val enableFBRealign      = boomParams.enableFBRealign && boomParams.enableFetchBufferForwarding
-  // F4DecodeBypass (fetch): the registered F4 packet fills the FB head row's free lanes at decode (not with flow-F4 forwarding)
-  val enableFBDecodeBypass = boomParams.enableFBDecodeBypass && !boomParams.enableFetchBufferForwarding
-  require(!enableFBDecodeBypass || !enableFBRealign, "F4DecodeBypass: FB realign must be off")
+  // F4DecodeBypass (fetch): the registered F4 packet fills the FB head row's free lanes at decode
+  val enableFBDecodeBypass = boomParams.enableFBDecodeBypass
   // L0FetchCache: a 4 KiB L0 instruction store (2 arrays x l0FetchSets x l0FetchWays x 16 B) giving fetch an s1 -> f3 path
   // after restarts (built only with two 16 B banks per packet: HasBoomFrontendParameters.l0FetchOn)
   val enableL0Fetch = boomParams.enableL0Fetch
@@ -781,11 +773,10 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val ghistSubBankBytes = boomParams.ghistSubBankBytes
   require(isPow2(ghistSubBankBytes) && ghistSubBankBytes >= 2, "ghistSubBankBytes: a power of two >= 2")
 
-  // EarlyPredict: the BTB (+ BIM direction) predicts at f1, TAGE's direction at f2, and returns predicted at f1/f2 take
+  // EarlyPredict: the BTB (+ BIM direction) predicts at f1, and returns predicted at f1/f2 take
   // their target from an early RAS copy (written by f1/f2 call pushes and mirroring every f3 RAS write). The call/ret
   // bits come from the BTB, which learns them at commit. f3 (predecode, TAGE, loop, f3 RAS) stays authoritative.
   val bpdBtbAtF1     = boomParams.bpdBtbAtF1
-  val bpdTageAtF2    = boomParams.bpdTageAtF2
   val bpdTageF3FromF2 = boomParams.bpdTageF3FromF2 // TageF3FromF2 (tage.scala, f3 directions)
   val enableSlotWayTage8 = boomParams.enableSlotWayTage8 // SlotWay8-TAGE
   require(!enableSlotWayTage8 || boomParams.enableTage8, "SlotWay8-TAGE needs TAGE8 (Tage8RasCkpt)")

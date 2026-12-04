@@ -198,7 +198,6 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
   val will_hit_tail = slot_will_hit_tail.orR
 
   val do_deq = Wire(Bool())
-  val do_drain = Wire(Bool()) // SeamlessFetch (FB realign)
 
   val deq_valids = (~MaskUpper(slot_will_hit_tail)).asBools
 
@@ -207,42 +206,12 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
     deq_vec(i/coreWidth)(i%coreWidth) := ram(i)
   }
 
-  if (enableFetchBufferForwarding) {
-    val stored_uops = Mux1H(head, deq_vec)
-    val out_valids = Wire(Vec(coreWidth, Bool()))
-    for (w <- 0 until coreWidth) {
-      // Match compacted enqueue positions against this lane of the head row.
-      val head_slot_oh = VecInit((0 until numEntries).map(j =>
-        head(j / coreWidth) && (j % coreWidth == w).B)).asUInt
-      val hits = VecInit((0 until fetchWidth).map(i =>
-        do_enq && in_mask(i) && (enq_idxs(i) & head_slot_oh).orR &&
-          !io.clear && !reset.asBool))
-      val forward_valid = hits.asUInt.orR
-      out_valids(w) := (deq_valids(w) || forward_valid) && !io.clear && !reset.asBool
-      io.deq.bits.uops(w).valid := out_valids(w)
-      io.deq.bits.uops(w).bits := Mux(forward_valid,
-        Mux1H(hits, in_uops), stored_uops(w))
-
-      when (!reset.asBool && !io.clear) {
-        assert(PopCount(hits) <= 1.U, "Fetch buffer forwarding must select at most one input")
-        assert(!(deq_valids(w) && forward_valid), "Fetch buffer forwarding overwrote a live slot")
-        if (w > 0) {
-          assert(!out_valids(w) || out_valids(w - 1), "Fetch buffer output must be a contiguous prefix")
-        }
-      }
-    }
-    io.deq.valid := out_valids.asUInt.orR
-    // The old tail can describe a partial row completed by this cycle's input.
-    do_deq := io.deq.ready && out_valids.asUInt.andR
-    // SeamlessFetch (FB realign): decode consumed every presented instruction of an incomplete head row (stored, or
-    // forwarded this cycle) and signalled ready: retire the row as if complete; the next packet starts at lane 0.
-    do_drain := enableFBRealign.B && io.deq.ready && !out_valids.asUInt.andR && out_valids.asUInt.orR
-  } else if (enableFBDecodeBypass) {
+  if (enableFBDecodeBypass) {
     // F4DecodeBypass: while the head row is the tail row (the buffer holds less than one row), the packet being
     // enqueued from the registered F4 also fills the row's free lanes tail_lane..coreWidth-1 at decode: lane w takes the
     // packet's valid slot of rank w - tail_lane (one-hot ranks computed in F3, registered in F4). The packet is still
     // written into the buffer as before. Valid, select and data come from F4 / FTQ / fetch-buffer flops only (no
-    // io.clear, redirect or io.deq.ready term); decode's dec_finished_mask handles a partial fire as with forwarding.
+    // io.clear, redirect or io.deq.ready term); decode's dec_finished_mask handles a partial fire.
     val stored_uops = Mux1H(head, deq_vec)
     // the tail's lane (one-hot) and whether the tail lies in the head row (the buffer holds less than one row)
     val tail_lane = VecInit((0 until coreWidth).map(l =>
@@ -273,7 +242,6 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
     }
     io.deq.valid := out_valids.asUInt.orR
     do_deq   := io.deq.ready && out_valids.asUInt.andR  // a row the bypass completes leaves when decode takes all of it
-    do_drain := false.B
     when (!reset.asBool && io.enq.valid && head_is_tail_row) {
       assert(do_enq, "F4DecodeBypass: a buffer holding less than one row accepts every packet")
     }
@@ -285,7 +253,6 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
     io.deq.bits.uops zip Mux1H(head, deq_vec) map {case (d,q) => d.bits  := q}
     io.deq.valid := deq_valids.reduce(_||_)
     do_deq := io.deq.ready && !will_hit_tail
-    do_drain := false.B
   }
 
   //-------------------------------------------------------------
@@ -305,17 +272,6 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
     head := inc(head)
     maybe_full := false.B
   }
-
-  // SeamlessFetch (FB realign): the drained row's instructions (including any enqueued this cycle, which all fit in
-  // it: the last lane was empty) were all decoded; the buffer is empty, so head and tail move to the next row's
-  // lane 0. Overrides this cycle's enqueue tail update.
-  when (do_drain) {
-    val nh = inc(head)
-    head := nh
-    tail := VecInit((0 until numEntries).map(j => nh(j / coreWidth) && (j % coreWidth == 0).B)).asUInt
-    maybe_full := false.B
-  }
-  assert(!(do_drain && do_deq), "[fetch-buffer] drain and dequeue in one cycle")
 
   when (io.clear) {
     head := 1.U

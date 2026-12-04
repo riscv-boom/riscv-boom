@@ -188,7 +188,6 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   val dec_fire   = Wire(Vec(coreWidth, Bool()))  // can the instruction fire beyond decode?
                                                     // (can still be stopped in ren or dis)
   val dec_ready  = Wire(Bool())
-  val dec_drain  = Wire(Bool())  // SeamlessFetch (FB realign): retire a drained partial fetch-buffer row
   val dec_xcpts  = Wire(Vec(coreWidth, Bool()))
   val ren_stalls = Wire(Vec(coreWidth, Bool()))
   val branch_mask_full = Wire(Vec(coreWidth, Bool()))
@@ -895,7 +894,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   //-------------------------------------------------------------
   // Pull out instructions and send to the Decoders
 
-  io.ifu.fetchpacket.ready := dec_ready || dec_drain // SeamlessFetch: a drain is signalled as a dequeue
+  io.ifu.fetchpacket.ready := dec_ready
   val dec_fbundle = io.ifu.fetchpacket.bits
 
   //-------------------------------------------------------------
@@ -997,15 +996,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // all decoders are empty and ready for new instructions
   dec_ready := dec_fire.last
 
-  // SeamlessFetch (FB realign): every valid lane of an incomplete FB row is decoded by the end of this cycle and the
-  // last lane holds nothing; the fetch buffer then retires the row and puts its tail at lane 0 of the next row, so the
-  // next packet fills decode lanes 0..3 instead of finishing this row's lanes.
-  val dec_lanes_done = (0 until coreWidth).map(w =>
-    !dec_fbundle.uops(w).valid || dec_finished_mask(w) || dec_fire(w)).reduce(_&&_)
-  dec_drain := enableFBRealign.B && io.ifu.fetchpacket.valid &&
-    !dec_fbundle.uops(coreWidth-1).valid && dec_lanes_done && !io.ifu.redirect_flush
-
-  when (dec_ready || io.ifu.redirect_flush || dec_drain) {
+  when (dec_ready || io.ifu.redirect_flush) {
     dec_finished_mask := 0.U
     dec_unfinished_frontend_fault := false.B
   } .otherwise {
@@ -1925,9 +1916,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
   // rest of the row fills the same ROB row; the ROB's existing partial-row machinery (rob_tail_lsb, r_partial_row,
   // the b2 tail reset, rollback) handles it as it handles a dispatch partial stall. The bit follows the rename-2
   // registers (same kill and enable as RenameStage's r_valid).
-  // Merge: SeamlessFetch's FB realign does leave an incomplete FB row early, but only by draining it, which raises
-  // fetchpacket.ready (dec_drain) in the cycle its last valid lanes fire, so dec_row_open is low and the ROB row closes
-  // as the next packet starts at decode lane 0. FastFlushRestore's tail snap follows a flush, which clears the bit.
+  // FastFlushRestore's tail snap follows a flush, which clears the bit.
   val dec_row_open  = dec_fire.reduce(_||_) && !(io.ifu.fetchpacket.valid && io.ifu.fetchpacket.ready)
   val ren2_row_open = RegInit(false.B)
   when (io.ifu.redirect_flush) {

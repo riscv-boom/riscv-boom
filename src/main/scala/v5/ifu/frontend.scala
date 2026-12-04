@@ -226,9 +226,9 @@ trait HasBoomFrontendParameters extends HasL1ICacheParameters
   def lineCross: Boolean = tileParams.core.asInstanceOf[BoomCoreParams].enableLineCrossFetch && nBanks == 2
   def isLastBankInPage(addr: UInt) = addr(pgIdxBits-1, log2Ceil(bankBytes)).andR
   // L0FetchCache: the L0 fetch path (two 16 B-bank arrays) is built with two banks per packet, and only when its packets
-  // get TAGE's directions: EarlyPredict's f2 view (bpdTageAtF2) or L0RegEntry's registered entry and F3 check
+  // get TAGE's directions through L0RegEntry's registered entry and F3 check
   def l0FetchOn: Boolean = tileParams.core.asInstanceOf[BoomCoreParams].enableL0Fetch && nBanks == 2 &&
-    (tileParams.core.asInstanceOf[BoomCoreParams].bpdTageAtF2 || tileParams.core.asInstanceOf[BoomCoreParams].enableL0RegEntry)
+    tileParams.core.asInstanceOf[BoomCoreParams].enableL0RegEntry
   // L0RegEntry (fetch): an L0 packet's first F3 cycle uses the registered f1 directions; TAGE's f2 decision only checks it
   def l0RegEntryOn: Boolean = l0FetchOn && tileParams.core.asInstanceOf[BoomCoreParams].enableL0RegEntry
   def mayNotBeDualBanked(addr: UInt) = {
@@ -657,9 +657,9 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   icache.io.s2_kill := s2_xcpt || (if (l0FetchOn) RegNext(s1_l0_hit, false.B) else false.B)
 
   val f2_bpd_resp = WireInit(bpd.io.resp.f2)
-  // L0RegEntry without EarlyPredict's f2 override: TAGE's f2 decision (computed for the L0 check) does not steer f2;
-  // the f2 directions are the registered f1 ones, as with the override off
-  if (l0RegEntryOn && !bpdTageAtF2) { for (i <- 0 until fetchWidth) { f2_bpd_resp.preds(i).taken := f1r_taken(i) } }
+  // L0RegEntry: TAGE's f2 decision (computed for the L0 check) does not steer f2; the f2 directions are the
+  // registered f1 ones
+  if (l0RegEntryOn) { for (i <- 0 until fetchWidth) { f2_bpd_resp.preds(i).taken := f1r_taken(i) } }
   // SeamlessFetch: a line-crossing access whose next line missed in the I-cache (no cross_ok) keeps only its first
   // bank; its fall-through is the next line's first bank, and the F2 next-PC/ghist check below redirects s0 there
   // if F1 predicted past it.
@@ -1363,12 +1363,10 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // **** F4 ****
   // -------------------------------------------------------
   val f4_clear = WireInit(false.B)
-  // Continue fetch-buffer enqueue forwarding through an empty F4 queue.
-  // SelectiveSFB: F4 stays flow-through with SFB on. Only a packet whose SFB shadow reaches the next
-  // packet is held (f4_delay), so it is stored and compared with its real successor next cycle.
+  // F4 is a registered queue (no flow-through into the fetch buffer). SelectiveSFB: only a packet whose SFB shadow
+  // reaches the next packet is held (f4_delay), so it is stored and compared with its real successor next cycle.
   val f4 = withReset(reset.asBool || f4_clear) {
-    Module(new Queue(new FetchBundle, 1, pipe=true,
-      flow=enableFetchBufferForwarding))}
+    Module(new Queue(new FetchBundle, 1, pipe=true))}
 
   val fb  = Module(new FetchBuffer)
   val ftq = Module(new FetchTargetQueue)
@@ -1376,8 +1374,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // When we mispredict, we need to repair
 
   // Deal with sfbs
-  // SelectiveSFB: the F3 packet is F4's successor only when F4 holds a stored packet. An empty,
-  // flowing F4 presents the F3 packet itself on deq, so no successor is visible then.
+  // SelectiveSFB: the packet F3 enqueues is F4's successor.
   // L0RegEntry (timing): the successor is read from flops only. Through f4_delay it reaches the fetch buffer's write and
   // F4's / F3's ready, which l0_mis (TAGE's f2 decision), the core's redirect / sfence (execute-stage branch resolution)
   // and the L0 late JALR fix (an f3 ITTAGE compare) reached through f4.io.enq.valid / f3_clear:
@@ -1389,7 +1386,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   //  - F3RedirectReg's kill (f3r_valid, a flop) leaves F4 holding the redirecting packet: the dying F3 packet is not its
   //    successor.
   val f4_next_valid = (if (l0RegEntryOn) f3.io.deq.valid && !f3r_valid && !(f3.io.deq.bits.l0 && f3_first)
-                       else f4.io.enq.valid) && (if (enableFetchBufferForwarding) f4.io.count =/= 0.U else true.B)
+                       else f4.io.enq.valid)
   val f4_shadowable_masks = VecInit((0 until fetchWidth) map { i =>
      f4.io.deq.bits.shadowable_mask.asUInt |
     ~f4.io.deq.bits.sfb_masks(i)(fetchWidth-1,0)

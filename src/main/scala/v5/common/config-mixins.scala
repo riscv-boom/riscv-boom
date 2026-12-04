@@ -208,19 +208,18 @@ class WithBoomExecuteRedirect(execute: Boolean = true, enable: Boolean = true) e
 })
 
 /** EarlyPredict (branch_predictor): the f1/f2 predictions agree with f3 more often. btbAtF1: BTB hits supply the f1
- *  target/type and the BIM the f1 direction (the FA-uBTB covers BTB misses). tageAtF2: TAGE's provider/alt-on-weak
- *  direction overrides branch slots at f2 (1 bubble instead of 2 at f3). earlyRAS: BTB-predicted returns take their
+ *  target/type and the BIM the f1 direction (the FA-uBTB covers BTB misses); the f2 direction is the registered BIM's
+ *  and TAGE overrides at f3. earlyRAS: BTB-predicted returns take their
  *  f1/f2 target from an early RAS copy at the stage's ghist.ras_idx; predicted calls push into it; every f3 RAS write
  *  (push, and the Tage8RasCkpt redirect repair of the checkpointed entries) is mirrored into it, and f1/f2 never write
- *  the f3 RAS. With Tage8RasCkpt's TAGE8 the f2 direction uses TAGE8's alt-on-new-allocation rule, as f3 does.
+ *  the f3 RAS.
  *  btbOffsetSz: BTB target offsets (13 -> 21 bits). It does not set branchPredictor, so it composes with any BPD mixin.
- *  WithBoomEarlyPredict(false, false, false, 13) builds the parent. */
-class WithBoomEarlyPredict(btbAtF1: Boolean = true, tageAtF2: Boolean = true, earlyRAS: Boolean = true,
+ *  WithBoomEarlyPredict(false, false, 13) builds the parent. */
+class WithBoomEarlyPredict(btbAtF1: Boolean = true, earlyRAS: Boolean = true,
                            btbOffsetSz: Int = 21) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       bpdBtbAtF1 = btbAtF1,
-      bpdTageAtF2 = tageAtF2,
       enableEarlyRAS = earlyRAS,
       btbOffsetSz = btbOffsetSz
     )))
@@ -935,15 +934,6 @@ class WithBoomCompactITTAGE extends Config((site, here, up) => {
   }
 })
 
-class WithBoomFetchBufferForwarding extends Config((site, here, up) => {
-  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
-    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
-      enableFetchBufferForwarding = true
-    )))
-    case other => other
-  }
-})
-
 class WithBoom64EntryUnsectoredITLB extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
@@ -969,8 +959,8 @@ class WithBoomWideFetch(fineGHist: Boolean = true) extends Config((site, here, u
   }
 })
 
-// Selective SFB (struct design, decode): BOOM's short-forward-branch predication, with the parent's
-// flow-through F4 kept (only packets whose SFB shadow reaches the next packet are held), a guard that
+// Selective SFB (struct design, decode): BOOM's short-forward-branch predication (only packets whose SFB shadow
+// reaches the next packet are held in F4), a guard that
 // keeps constant-return-code hammocks (li/c.li/lui a0 in the shadow) as normal branches, and a cap on
 // the branch offset that keeps the 32 B shadow window the design was argued on under 32 B fetch.
 class WithBoomSelectiveSFB(guardConstReturn: Boolean = true, maxOffsetBytes: Int = 32) extends Config((site, here, up) => {
@@ -1121,12 +1111,11 @@ class WithBoomTageSC(sc: Boolean = true, ghistSubBankBytes: Int = 4) extends Con
 })
 
 // SeamlessFetch (struct design, fetch): 32 B packets may continue into the next 64 B line (same page, next line
-// must hit), and a drained partial fetch-buffer row is retired so the next packet starts at decode lane 0.
-class WithBoomSeamlessFetch(lineCross: Boolean = true, fbRealign: Boolean = true) extends Config((site, here, up) => {
+// must hit).
+class WithBoomSeamlessFetch(lineCross: Boolean = true) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
-      enableLineCrossFetch = lineCross,
-      enableFBRealign      = fbRealign)))
+      enableLineCrossFetch = lineCross)))
     case other => other
   }
 })
@@ -1385,32 +1374,6 @@ class WithBoomRob192(n: Int = 192) extends Config((site, here, up) => {
 // Timing fragments (timing_guide): each one shortens a critical path of the MegaBoomMGBigCacheConfig lineage. Put them
 // LEFT of every fragment they override (they map over the tiles and win over the fragments to their right).
 // ---------------------
-
-/** TimingFrontend (timing): no same-cycle F3 -> decode path and no predictor SRAM -> f2 TAGE override -> s0 path.
- *  fbForward = false: F4 is a registered queue and the fetch buffer no longer forwards an enqueuing packet to decode in
- *  its enqueue cycle (the stock F3 -> F4 -> FB -> decode stages). With forwarding, the predictor's TAGE f2 decision (L0
- *  path), F3 predecode / redirect, F4's SFB check, the FB forward mux, decode, the branch-mask allocator and the FB tail,
- *  rename and FTQ read-port registers formed one ~28 ns path. SeamlessFetch's FB realign drains a row only on the
- *  forwarding path, so it is off with it (HasBoomCoreParameters.enableFBRealign).
- *  tageAtF2 = false: EarlyPredict's f2 TAGE override is off (BTB + BIM at f1 and the early RAS stay). With it, the TAGE
- *  SRAM read, tag compare, provider chain and SC select fed the f2 redirect (target select, 40-bit next-PC compare,
- *  128-bit ghist update and compare) into s0's PC / ghist muxes and the I-cache / BTB / BIM SRAM addresses in one cycle;
- *  without it the f2 direction is the registered BIM's and TAGE overrides at f3.
- *  The L0 fetch path is built only when its packets get TAGE's directions (HasBoomFrontendParameters.l0FetchOn): through
- *  that f2 view (tageAtF2), whose TAGE SRAM -> F3 -> F4 / F3 redirect -> s0 path it then rebuilds, or through
- *  L0RegEntry (WithBoomL0RegEntry: registered f1 entry into F3, TAGE's f2 decision only checks it into registers).
- *  Cost: 2 cycles (fbForward) from a frontend restart to decode; 1 more fetch bubble (f3 instead of f2 redirect) when
- *  TAGE overrides the BIM direction. WithBoomTimingFrontend(fbForward = true, tageAtF2 = true) builds the parent. */
-class WithBoomTimingFrontend(fbForward: Boolean = false, tageAtF2: Boolean = false)
-  extends Config((site, here, up) => {
-  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
-    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
-      enableFetchBufferForwarding = fbForward,
-      enableFBRealign             = fbForward && tp.tileParams.core.enableFBRealign,
-      bpdTageAtF2                 = tageAtF2)))
-    case other => other
-  }
-})
 
 /** TimingTileCrossing (timing): the tile <-> system-bus crossing goes back to registered 2-entry queues (the stock
  *  SynchronousCrossing(BufferParams.default)) in place of LowLatencyMissPath's flow queues. Through the flow queues the
@@ -1673,9 +1636,9 @@ class WithBoomTageWayVictim(enable: Boolean = true) extends Config((site, here, 
  *  and a mismatch holds the packet in F3 one cycle for the full f3 response (the L0 block's refresh), so every packet
  *  leaves F3 with TAGE's directions. The check ends in registers (F3 / F4 queue controls, RAS push, prev-half, BTB
  *  corrections); the s0 select, the F2 block's F3-ready and the F3 redirect into s0 do not wait for it. With the
- *  registered F3 -> F4 -> FB pipeline (WithBoomTimingFrontend) an L0-resident restart reaches decode a cycle before
+ *  registered F3 -> F4 -> FB pipeline an L0-resident restart reaches decode a cycle before
  *  an L1-path one. ways: the L0's associativity (4 -> 8 ways, 8 KiB). WithBoomL0RegEntry(false) builds the
- *  timing-edited parent (no L0 path without EarlyPredict's f2 view). */
+ *  parent (no L0 path). */
 class WithBoomL0RegEntry(enable: Boolean = true, ways: Int = 8) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
@@ -2110,7 +2073,7 @@ class WithBoomTimingRasPushNoHold(enable: Boolean = true) extends Config((site, 
 /** F4DecodeBypass (struct design, fetch): while the fetch buffer holds less than one row, the packet enqueued from the
  *  registered F4 also fills the head row's free lanes at decode (F3-computed one-hot ranks + the FB tail lane, a one-hot
  *  select from flops into a 2:1 mux at the decode input; packets whose SFB conversion reads F3 take the stored path).
- *  Restarts decode at E+3 (L0) / E+4 (L1) instead of E+4 / E+5. Needs WithBoomTimingFrontend(fbForward = false).
+ *  Restarts decode at E+3 (L0) / E+4 (L1) instead of E+4 / E+5.
  *  WithBoomF4DecodeBypass(false) builds the parent. */
 class WithBoomF4DecodeBypass(enable: Boolean = true) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {

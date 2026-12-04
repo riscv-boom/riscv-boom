@@ -736,17 +736,16 @@ class TageBranchPredictorBank(params: BoomTageParams = BoomTageParams())(implici
   val sc_f3_low  = if (tageSC) RegNext(sc_f2_low)  else sc_f2_low
   val sc_f3_F    = if (tageSC) RegNext(sc_f2_F)    else sc_f2_F
 
-  // L0RegEntry: the same f2 decision also checks an L0 packet's registered f1 directions in its first F3 cycle (it then
-  // feeds only that check: without EarlyPredict's f2 override the frontend's f2 directions are the registered f1 ones)
+  // L0RegEntry: TAGE's f2 decision checks an L0 packet's registered f1 directions in its first F3 cycle (it feeds only
+  // that check: the frontend's f2 directions are the registered f1 ones)
   // TageF3FromF2 (timing): the f2 decision per slot below, registered as the f3 direction (after the f3 table loop)
-  val tageF3FromF2 = bpdTageF3FromF2 && (bpdTageAtF2 || l0RegEntryOn)
+  val tageF3FromF2 = bpdTageF3FromF2 && l0RegEntryOn
   val f2_final     = Wire(Vec(bankWidth, Bool()))
   f2_final := DontCare
-  if (bpdTageAtF2 || l0RegEntryOn) {
-    // EarlyPredict: the f3 provider / alt-on-weak decision, one cycle early on the s2 tag compare. It overrides the
-    // f2 direction of branch slots (base: the BIM's f2 direction), so a TAGE-vs-BIM disagreement costs an f2 redirect
-    // (1 bubble) instead of an f3 one (2). The f3 prediction, meta, allocation and update below are unchanged.
-    // Merge: with TAGE8 (Tage8RasCkpt) the f2 decision uses TAGE8's f3 rule (altpred only for a newly allocated
+  if (l0RegEntryOn) {
+    // L0RegEntry: the f3 provider / alt-on-weak decision, one cycle early on the s2 tag compare, for the L0 check
+    // (the frontend replaces the f2 directions with the registered f1 ones). The f3 prediction, meta, allocation and
+    // update below are unchanged. Merge: with TAGE8 (Tage8RasCkpt) the f2 decision uses TAGE8's f3 rule (altpred only for a newly allocated
     // provider while use_alt_on_na says so), so f2 and f3 agree on the same table hits.
     val f2_resps = VecInit(tables.map(_.io.f2_resp))
     for (w <- 0 until bankWidth) {
