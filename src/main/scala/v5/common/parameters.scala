@@ -128,8 +128,6 @@ case class BoomCoreParams(
                                            // end of the exe stage; the release search compares on its own (WithBoomTimingLcamReg)
   enableWakeSelEarly: Boolean = false,     // TimingWakeSel (timing): the LDQ wakeup / retry selections block their registered
                                            // candidates, not this cycle's will_fire terms (WithBoomTimingWakeSel)
-  enableXcptSearcher: Boolean = false,     // TimingXcptSearcher (timing): a store-search ordering failure is reported on the
-                                           // store; load-load / AMO failures a cycle later (WithBoomTimingXcptSearcher)
   enableRobEmptyReg: Boolean = false,      // TimingRobEmpty (timing): dispatch's wait for an empty ROB reads a registered,
                                            // conservative copy (empty and nothing enqueued last cycle), not the head-row
                                            // valid mux (WithBoomTimingRobEmpty)
@@ -606,7 +604,6 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val enableRpqHeadReg        = boomParams.enableRpqHeadReg     // TimingRpqHead (mshrs.scala, util.scala BranchKillableQueue)
   val enableLcamReg           = boomParams.enableLcamReg        // TimingLcamReg (lsu.scala, s1 LDQ / STQ searches)
   val enableWakeSelEarly      = boomParams.enableWakeSelEarly   // TimingWakeSel (lsu.scala, LDQ wakeup / retry selections)
-  val enableXcptSearcher      = boomParams.enableXcptSearcher   // TimingXcptSearcher (lsu.scala, ordering-failure report)
   val enableRobEmptyReg       = boomParams.enableRobEmptyReg    // TimingRobEmpty (rob.scala, core.scala dispatch)
   val enableRenBypassValid    = boomParams.enableRenBypassValid // TimingRenameBypass (rename-stage.scala outputs)
   val enableDisCand           = boomParams.enableDisCand        // TimingDispatchCand (core.scala, issue-unit-age-ordered.scala)

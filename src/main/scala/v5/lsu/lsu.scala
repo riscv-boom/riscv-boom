@@ -1764,8 +1764,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val ldst_forward_matches = WireInit(widthMap(w => VecInit((0 until numStqEntries).map(x=>false.B))))
 
   val failed_loads     = WireInit(VecInit((0 until numLdqEntries).map(x=>false.B))) // Loads which we will report as failures (throws a mini-exception)
-  // TimingXcptSearcher: the loads failed by a load's search (an older load found them executed and observed)
-  val ll_fail          = WireInit(VecInit((0 until numLdqEntries).map(x=>false.B)))
   // OrderGuard2 (store sets): per pipe, the loads this pipe's store search found to have failed (training)
   val st_fail          = WireInit(widthMap(w => VecInit((0 until numLdqEntries).map(x=>false.B))))
   val nacking_loads    = WireInit(VecInit((0 until numLdqEntries).map(x=>false.B))) // Loads which are being nacked by dcache in the next stage
@@ -1846,7 +1844,6 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                 l_bits.observed) {        // Its only a ordering failure if the cache line was observed between the younger load and us
             ldq(i).bits.order_fail := true.B
             failed_loads(i)        := true.B
-            ll_fail(i)             := true.B // TimingXcptSearcher
           }
         } .elsewhen (lcam_ldq_idx(w) =/= i.U) {
           // The load is older, and either it hasn't executed, it was nacked, or it is ignoring its response
@@ -2081,117 +2078,67 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val r_xcpt       = Reg(new Exception)
   val lx_uop       = WireInit(r_xcpt.uop) // the reported uop (TimingXcptOH: read from the LDQ in the report cycle)
 
-  if (enableXcptSearcher) {
-    // TimingXcptSearcher: no age select of this cycle's failing loads behind the searches.
-    // - A non-AMO store whose search fails loads is reported itself (MINI_EXCEPTION_MEM_ORDERING: the ROB refetches
-    //   from the store, which flushes the failing loads, all younger). The store is uncommitted: its ROB busy bit
-    //   clears no earlier than this report reaches the ROB (clr_bsy is registered like r_xcpt). Its uop is the
-    //   registered mem-stage STQ entry; only the per-pipe "failed any" is late.
-    // - Load-load failures (an older load's search) and AMO-store failures are registered per LDQ entry and the
-    //   oldest live one is reported a cycle later. The searching load / AMO is older and commits no earlier than its
-    //   writeback (two cycles after the search; an AMO waits for its D-cache answer), so the failing load is still
-    //   uncommitted when the report marks it. (Reporting the searcher would replay an MMIO load or an AMO.)
-    // - The memory exceptions of this cycle's mem-stage ops, as before.
-    // The oldest valid one is reported; on a tie (a store's own exception) the memory exception wins.
-    val amo_fail  = VecInit((0 until numLdqEntries).map(i =>
-                      (0 until memWidth).map(w => st_fail(w)(i) && mem_stq_e(w).bits.uop.is_amo).reduce(_||_)))
-    val dl_fail_r = RegNext(VecInit((0 until numLdqEntries).map(i => (ll_fail(i) || amo_fail(i)) && !io.core.exception)),
-                            VecInit(Seq.fill(numLdqEntries)(false.B)))
-    val dl_live   = VecInit((0 until numLdqEntries).map(i =>
-                      dl_fail_r(i) && ldq(i).valid && !IsKilledByBranch(io.core.brupdate, ldq(i).bits.uop)))
-    val dl_valid  = dl_live.reduce(_||_)
-    val dl_oh_w   = PriorityEncoderOH((VecInit(VecInit.tabulate(numLdqEntries)(i => dl_live(i) && i.U >= ldq_head) ++
-                                       dl_live)).asUInt)
-    val dl_oh     = dl_oh_w(numLdqEntries-1, 0) | dl_oh_w(2*numLdqEntries-1, numLdqEntries)
-    val dl_uop    = Mux1H(dl_oh, ldq.map(_.bits.uop))
+  // TimingLsuXcpt: failing loads killed by this cycle's branch resolution drop out before the age select (each LDQ
+  // entry's kill is its registered br_mask against the b1 mask). If the oldest failing load is killed, so is every
+  // younger failing load and the younger of the two exception sources, so the report's valid needs no kill check of
+  // the selected uop (the failed_loads -> age select -> 64-entry uop mux -> IsOlder -> kill chain into r_xcpt_valid).
+  // TimingXcptOH reads the selected load's uop a cycle later, when this cycle's kill is no longer visible in its mask,
+  // so it needs the kill applied here (TimingLsuXcpt's per-entry filter)
+  val xcptKill    = enableLsuXcptKill || enableTimingXcptOH
+  val failed_live = if (xcptKill) VecInit((0 until numLdqEntries).map(i =>
+                      failed_loads(i) && !IsKilledByBranch(io.core.brupdate, ldq(i).bits.uop))) else failed_loads
+  val temp_bits = (VecInit(VecInit.tabulate(numLdqEntries)(i =>
+    failed_live(i) && i.U >= ldq_head) ++ failed_live)).asUInt
+  val l_idx = PriorityEncoder(temp_bits)
 
-    val mx_valid  = mem_xcpt_valid && !IsKilledByBranch(io.core.brupdate, mem_xcpt_uop)
-    val e_use_mx  = mx_valid && (!dl_valid || IsOlder(mem_xcpt_uop.rob_idx, dl_uop.rob_idx, io.core.rob_head_idx))
-    val e_valid   = mx_valid || dl_valid
-    val e_uop     = Mux(e_use_mx, mem_xcpt_uop, dl_uop)
-    val e_cause   = Mux(e_use_mx, mem_xcpt_cause, MINI_EXCEPTION_MEM_ORDERING)
+  // one exception port, but multiple causes!
+  // - 1) the incoming store-address finds a faulting load (it is by definition younger)
+  // - 2) the incoming load or store address is excepting. It must be older and thus takes precedent.
 
-    val st_uop    = widthMap(w => mem_stq_e(w).bits.uop)
-    val st_valid  = widthMap(w => st_fail(w).asUInt.orR && !st_uop(w).is_amo &&
-                                  !IsKilledByBranch(io.core.brupdate, st_uop(w)))
-    // the age terms are register-only; a store is chosen when strictly older than every other valid candidate
-    val st_sel    = widthMap(w => st_valid(w) &&
-                      (!e_valid || IsOlder(st_uop(w).rob_idx, e_uop.rob_idx, io.core.rob_head_idx)) &&
-                      (0 until memWidth).filter(_ != w).map(v => !st_valid(v) ||
-                        IsOlder(st_uop(w).rob_idx, st_uop(v).rob_idx, io.core.rob_head_idx)).foldLeft(true.B)(_&&_))
-    val any_st    = st_sel.reduce(_||_)
-    // branch masks updated before the late select
-    val st_uop_u  = widthMap(w => { val u = WireInit(st_uop(w)); u.br_mask := GetNewBrMask(io.core.brupdate, st_uop(w)); u })
-    val e_uop_u   = WireInit(e_uop)
-    e_uop_u.br_mask := GetNewBrMask(io.core.brupdate, e_uop)
+  val ld_xcpt_valid = failed_live.reduce(_|_)
+  // TimingLsuXcpt: the oldest failing load's uop by a one-hot select (no encode / decode), and the choice between the
+  // two exception sources without a compare behind that select: the incoming memory exception is older than the oldest
+  // failing load iff it is older than every failing load, compared per LDQ entry beside the age select (same value)
+  val l_oh_wide     = PriorityEncoderOH(temp_bits)
+  val l_oh          = l_oh_wide(numLdqEntries-1, 0) | l_oh_wide(2*numLdqEntries-1, numLdqEntries)
+  val ld_xcpt_uop   = if (xcptKill) Mux1H(l_oh, ldq.map(_.bits.uop))
+                      else ldq(Mux(l_idx >= numLdqEntries.U, l_idx - numLdqEntries.U, l_idx)).bits.uop
+  val mem_older_all = (0 until numLdqEntries).map(i =>
+                        !failed_live(i) || IsOlder(mem_xcpt_uop.rob_idx, ldq(i).bits.uop.rob_idx, io.core.rob_head_idx))
+                        .reduce(_&&_)
 
-    r_xcpt_valid       := (e_valid || st_valid.reduce(_||_)) && !io.core.exception
-    r_xcpt.uop         := Mux1H(st_sel :+ !any_st, st_uop_u :+ e_uop_u)
-    r_xcpt.cause       := Mux(any_st, MINI_EXCEPTION_MEM_ORDERING, e_cause)
-    r_xcpt.badvaddr    := mem_xcpt_vaddr
+  val use_mem_xcpt = if (xcptKill) (mem_xcpt_valid && mem_older_all) || !ld_xcpt_valid
+                     else (mem_xcpt_valid && IsOlder(mem_xcpt_uop.rob_idx, ld_xcpt_uop.rob_idx, io.core.rob_head_idx)) || !ld_xcpt_valid
+
+  val xcpt_uop = Mux(use_mem_xcpt, mem_xcpt_uop, ld_xcpt_uop)
+
+  r_xcpt_valid := (if (xcptKill) (ld_xcpt_valid || (mem_xcpt_valid &&
+                                                               !IsKilledByBranch(io.core.brupdate, mem_xcpt_uop))) &&
+                                         !io.core.exception
+                   else (ld_xcpt_valid || mem_xcpt_valid) &&
+                        !io.core.exception &&
+                        !IsKilledByBranch(io.core.brupdate, xcpt_uop))
+  // TimingXcptOH (timing): the oldest failing load is registered as its one-hot (r_xcpt_ld_oh) and its uop is read from
+  // the LDQ in the report cycle, so the 64-entry uop select, the exception-source mux and the branch-mask update leave
+  // the search cycle (lcam address -> CAM -> failed loads -> age select -> uop mux -> r_xcpt). Cycle-identical: the
+  // report goes out in the same cycle; the entry still holds that load then (it was live, and it cannot commit before
+  // the report: its searcher / failing store is older and still busy), and its mask has had this cycle's update, as
+  // the registered copy would. The memory-exception uop stays registered (r_xcpt.uop).
+  val r_xcpt_ld_oh  = if (enableTimingXcptOH) Some(Reg(UInt(numLdqEntries.W))) else None
+  val r_xcpt_use_mx = if (enableTimingXcptOH) Some(Reg(Bool())) else None
+  if (enableTimingXcptOH) {
+    r_xcpt.uop         := mem_xcpt_uop
+    r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, mem_xcpt_uop)
+    r_xcpt_ld_oh.get   := l_oh
+    r_xcpt_use_mx.get  := use_mem_xcpt
   } else {
-    // TimingLsuXcpt: failing loads killed by this cycle's branch resolution drop out before the age select (each LDQ
-    // entry's kill is its registered br_mask against the b1 mask). If the oldest failing load is killed, so is every
-    // younger failing load and the younger of the two exception sources, so the report's valid needs no kill check of
-    // the selected uop (the failed_loads -> age select -> 64-entry uop mux -> IsOlder -> kill chain into r_xcpt_valid).
-    // TimingXcptOH reads the selected load's uop a cycle later, when this cycle's kill is no longer visible in its mask,
-    // so it needs the kill applied here (TimingLsuXcpt's per-entry filter)
-    val xcptKill    = enableLsuXcptKill || enableTimingXcptOH
-    val failed_live = if (xcptKill) VecInit((0 until numLdqEntries).map(i =>
-                        failed_loads(i) && !IsKilledByBranch(io.core.brupdate, ldq(i).bits.uop))) else failed_loads
-    val temp_bits = (VecInit(VecInit.tabulate(numLdqEntries)(i =>
-      failed_live(i) && i.U >= ldq_head) ++ failed_live)).asUInt
-    val l_idx = PriorityEncoder(temp_bits)
-
-    // one exception port, but multiple causes!
-    // - 1) the incoming store-address finds a faulting load (it is by definition younger)
-    // - 2) the incoming load or store address is excepting. It must be older and thus takes precedent.
-
-    val ld_xcpt_valid = failed_live.reduce(_|_)
-    // TimingLsuXcpt: the oldest failing load's uop by a one-hot select (no encode / decode), and the choice between the
-    // two exception sources without a compare behind that select: the incoming memory exception is older than the oldest
-    // failing load iff it is older than every failing load, compared per LDQ entry beside the age select (same value)
-    val l_oh_wide     = PriorityEncoderOH(temp_bits)
-    val l_oh          = l_oh_wide(numLdqEntries-1, 0) | l_oh_wide(2*numLdqEntries-1, numLdqEntries)
-    val ld_xcpt_uop   = if (xcptKill) Mux1H(l_oh, ldq.map(_.bits.uop))
-                        else ldq(Mux(l_idx >= numLdqEntries.U, l_idx - numLdqEntries.U, l_idx)).bits.uop
-    val mem_older_all = (0 until numLdqEntries).map(i =>
-                          !failed_live(i) || IsOlder(mem_xcpt_uop.rob_idx, ldq(i).bits.uop.rob_idx, io.core.rob_head_idx))
-                          .reduce(_&&_)
-
-    val use_mem_xcpt = if (xcptKill) (mem_xcpt_valid && mem_older_all) || !ld_xcpt_valid
-                       else (mem_xcpt_valid && IsOlder(mem_xcpt_uop.rob_idx, ld_xcpt_uop.rob_idx, io.core.rob_head_idx)) || !ld_xcpt_valid
-
-    val xcpt_uop = Mux(use_mem_xcpt, mem_xcpt_uop, ld_xcpt_uop)
-
-    r_xcpt_valid := (if (xcptKill) (ld_xcpt_valid || (mem_xcpt_valid &&
-                                                                 !IsKilledByBranch(io.core.brupdate, mem_xcpt_uop))) &&
-                                           !io.core.exception
-                     else (ld_xcpt_valid || mem_xcpt_valid) &&
-                          !io.core.exception &&
-                          !IsKilledByBranch(io.core.brupdate, xcpt_uop))
-    // TimingXcptOH (timing): the oldest failing load is registered as its one-hot (r_xcpt_ld_oh) and its uop is read from
-    // the LDQ in the report cycle, so the 64-entry uop select, the exception-source mux and the branch-mask update leave
-    // the search cycle (lcam address -> CAM -> failed loads -> age select -> uop mux -> r_xcpt). Cycle-identical: the
-    // report goes out in the same cycle; the entry still holds that load then (it was live, and it cannot commit before
-    // the report: its searcher / failing store is older and still busy), and its mask has had this cycle's update, as
-    // the registered copy would. The memory-exception uop stays registered (r_xcpt.uop).
-    val r_xcpt_ld_oh  = if (enableTimingXcptOH) Some(Reg(UInt(numLdqEntries.W))) else None
-    val r_xcpt_use_mx = if (enableTimingXcptOH) Some(Reg(Bool())) else None
-    if (enableTimingXcptOH) {
-      r_xcpt.uop         := mem_xcpt_uop
-      r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, mem_xcpt_uop)
-      r_xcpt_ld_oh.get   := l_oh
-      r_xcpt_use_mx.get  := use_mem_xcpt
-    } else {
-      r_xcpt.uop         := xcpt_uop
-      r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, xcpt_uop)
-    }
-    r_xcpt.cause       := Mux(use_mem_xcpt, mem_xcpt_cause, MINI_EXCEPTION_MEM_ORDERING)
-    r_xcpt.badvaddr    := mem_xcpt_vaddr // TODO is there another register we can use instead?
-    lx_uop := (if (enableTimingXcptOH) Mux(r_xcpt_use_mx.get, r_xcpt.uop, Mux1H(r_xcpt_ld_oh.get, ldq.map(_.bits.uop)))
-               else r_xcpt.uop)
+    r_xcpt.uop         := xcpt_uop
+    r_xcpt.uop.br_mask := GetNewBrMask(io.core.brupdate, xcpt_uop)
   }
+  r_xcpt.cause       := Mux(use_mem_xcpt, mem_xcpt_cause, MINI_EXCEPTION_MEM_ORDERING)
+  r_xcpt.badvaddr    := mem_xcpt_vaddr // TODO is there another register we can use instead?
+  lx_uop := (if (enableTimingXcptOH) Mux(r_xcpt_use_mx.get, r_xcpt.uop, Mux1H(r_xcpt_ld_oh.get, ldq.map(_.bits.uop)))
+             else r_xcpt.uop)
 
   io.core.lxcpt.valid    := r_xcpt_valid && !io.core.exception && !IsKilledByBranch(io.core.brupdate, lx_uop)
   io.core.lxcpt.bits     := r_xcpt
@@ -2897,10 +2844,10 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     // Training: on a store->load ordering failure, the lowest pipe that found one puts its oldest failing load's PC
     // and its store's PC into one set the next cycle (neither has a set: the store's SSIT index bits name a new
     // one; one has a set: the other joins it; both: both take the smaller ID)
-    // TimingXcptSearcher: from the registered store-search failures and store PCs (training a cycle later), so the
-    // age select and the LDQ PC read are off the search cycle
-    // TimingXcptOH: the same (its report no longer hides this training's CAM -> age select -> LDQ PC read chain)
-    val trReg      = enableXcptSearcher || enableTimingXcptOH
+    // TimingXcptOH: from the registered store-search failures and store PCs (training a cycle later), so the age
+    // select and the LDQ PC read are off the search cycle (its report no longer hides this training's CAM -> age
+    // select -> LDQ PC read chain)
+    val trReg      = enableTimingXcptOH
     val tr_fail    = if (trReg) RegNext(st_fail, VecInit(Seq.fill(memWidth)(VecInit(Seq.fill(numLdqEntries)(false.B)))))
                      else st_fail
     val tr_pcs     = if (trReg) RegNext(VecInit(lcam_uop.map(_.debug_pc))) else VecInit(lcam_uop.map(_.debug_pc))

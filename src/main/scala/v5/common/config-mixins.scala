@@ -934,18 +934,6 @@ class WithBoomCompactITTAGE extends Config((site, here, up) => {
   }
 })
 
-class WithBoom64EntryUnsectoredITLB extends Config((site, here, up) => {
-  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
-    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
-      icache = tp.tileParams.icache.map(_.copy(
-        nTLBSets = 1,
-        nTLBWays = 64,
-        nTLBBasePageSectors = 1,
-        nTLBSuperpages = 4))))
-    case other => other
-  }
-})
-
 // WideFetch32 (struct design, fetch): 8 B-grained global history for the 16 B predictor banks of a
 // 32 B fetch packet. The fetch geometry itself is edited where it is already set: fetchWidth 16,
 // numFetchBufferEntries 64 and ICache fetchBytes 32 in WithNMegaBoomsBigCaches, bpdMaxMetaLength 256
@@ -1792,31 +1780,6 @@ class WithBoomTimingWakeSel(enable: Boolean = true) extends Config((site, here, 
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       enableWakeSelEarly = enable)))
-    case other => other
-  }
-})
-
-/** TimingXcptSearcher (timing): no age select of the failing loads behind the LDQ search. A non-AMO store whose search
- *  fails loads is reported itself (mini-exception: the ROB refetches from the uncommitted store, flushing the failing
- *  loads); load-load and AMO-store failures are registered per LDQ entry and the oldest live one is reported a cycle
- *  later (the older searcher commits >= 2 cycles after the search, so the failing load is still uncommitted); memory
- *  exceptions as before, winning a tie. Store-set training reads its failing load a cycle later. ~0 IPC (ordering
- *  failures are rare; a store-search failure refetches a few more instructions). */
-class WithBoomTimingXcptSearcher(enable: Boolean = true) extends Config((site, here, up) => {
-  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
-    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
-      enableXcptSearcher = enable)))
-    case other => other
-  }
-})
-
-/** OPTIONAL fallback, NOT in the config by default: TimingRespQReg -- the MSHR response queue registered (the existing
- *  mshrFlowResp param = false). Cuts the whole MSHR answer -> LSU -> IQ cone at the respq flops (~-5 ns) but every
- *  MSHR-answered load (L1D primary / secondary miss) answers a cycle later: est. -0.4..-0.6% geomean IPC. */
-class WithBoomTimingRespQReg(enable: Boolean = true) extends Config((site, here, up) => {
-  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
-    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
-      mshrFlowResp = !enable)))
     case other => other
   }
 })
