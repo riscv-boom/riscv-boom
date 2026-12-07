@@ -255,7 +255,7 @@ class WithBoomTranslationReach(enable: Boolean = true, l2tlbWays: Int = 4, pteCa
  *  storeSets: a 1024-entry SSIT + 128-entry LFST store-set predictor, trained on store->load ordering failures; a
  *  predicted load waits for its set's last store to translate. Ordering checks and the refetch flush are unchanged.
  *  LDQ/STQ grow 32/32 -> 48/64 where they were already set, in WithNMegaBoomsBigCaches (LSQRelief then takes the LDQ
- *  to 64 through BoomLdqEntriesKey, WithBoomLSQRelief).
+ *  to 64, also set there).
  *  Attribution: WithBoomOrderGuard2(guard = false) / (fastStaRetry = false) / (storeSets = false). */
 class WithBoomOrderGuard2(guard: Boolean = true, fastStaRetry: Boolean = true, storeSets: Boolean = true)
   extends Config((site, here, up) => {
@@ -542,18 +542,6 @@ class WithNMegaBooms(n: Int = 1) extends Config(
   })
 )
 
-// DTLBReach64 geometry is selected here, at the existing DCacheParams owner.
-case object BoomDTLBReachKey extends Field[Boolean](false)
-// IntRename180 selects capacity at the existing Mega BOOM core-parameter owner.
-case object BoomIntRenameEntriesKey extends Field[Int](128)
-// ICacheStreamFill selects the 2-beat 256-bit L1I refill (rowBits) at the existing ICacheParams owner.
-case object BoomICacheStreamFillKey extends Field[Boolean](false)
-// LSQRelief selects the LDQ size at the existing Mega BOOM core-parameter owner (OrderGuard2's 48 by default).
-case object BoomLdqEntriesKey extends Field[Int](48)
-// BranchTags32 selects the number of in-flight branch tags (maxBrCount) at the existing Mega BOOM owner (20 by default).
-case object BoomBranchTagsKey extends Field[Int](20)
-// Rob192 selects the ROB size at the existing Mega BOOM core-parameter owner (128 by default).
-case object BoomRobEntriesKey extends Field[Int](128)
 
 class WithNMegaBoomsBigCaches(n: Int = 1) extends Config(
   new WithTAGELBPD ++ // Default to TAGE-L BPD
@@ -567,16 +555,16 @@ class WithNMegaBoomsBigCaches(n: Int = 1) extends Config(
             core = BoomCoreParams(
               fetchWidth = 16,                  // WideFetch32: 32 B fetch packets (was 8 = 16 B)
               decodeWidth = 4,
-              numRobEntries = site(BoomRobEntriesKey), // Rob192 (ooo): 128 -> 192 (48 rows x 4) through WithBoomRob192
+              numRobEntries = 192,              // Rob192 (ooo): 128 -> 192 (48 rows x 4; WrapInc/WrapDec take the non-power-of-2 path)
               issueParams = Seq(
                 IssueParams(issueWidth=2, numEntries=24, iqType=IQT_MEM.litValue, dispatchWidth=4),
                 IssueParams(issueWidth=4, numEntries=40, iqType=IQT_INT.litValue, dispatchWidth=4),
                 IssueParams(issueWidth=2, numEntries=32, iqType=IQT_FP.litValue , dispatchWidth=4)),
-              numIntPhysRegisters = site(BoomIntRenameEntriesKey),
+              numIntPhysRegisters = 180,        // IntRename180 (ooo): 128 -> 180
               numFpPhysRegisters = 128,
-              numLdqEntries = site(BoomLdqEntriesKey), // OrderGuard2 (lsu): 32 -> 48 (47 usable); LSQRelief (lsu): 48 -> 64 (WithBoomLSQRelief)
+              numLdqEntries = 64,               // OrderGuard2 (lsu): 32 -> 48; LSQRelief (lsu): 48 -> 64 (63 usable)
               numStqEntries = 64,               // OrderGuard2 (lsu): 32 -> 64 (63 usable)
-              maxBrCount = site(BoomBranchTagsKey), // BranchTags32 (decode): 20 -> 32 in-flight branch tags (WithBoomBranchTags32)
+              maxBrCount = 32,                  // BranchTags32 (decode): 20 -> 32 in-flight branch tags (brTagSz stays 5 bits)
               numFetchBufferEntries = 64,       // WideFetch32: 48 instructions of backlog at 16 free slots per enqueue (perf_opt 0: 48 -> 64; was 32)
               enablePrefetching = true,
               enableFastLoadUse = false,        // timing: disable spec load wakeup (incompatible with registered load writeback below)
@@ -587,15 +575,17 @@ class WithNMegaBoomsBigCaches(n: Int = 1) extends Config(
             dcache = Some(
               DCacheParams(rowBits = 256, nSets=64, nWays=8, nMSHRs=16,
                 nTLBSets = 1,
-                nTLBWays = if (site(BoomDTLBReachKey)) 64 else 32,
-                nTLBBasePageSectors = if (site(BoomDTLBReachKey)) 1 else 4,
-                nTLBSuperpages = if (site(BoomDTLBReachKey)) 32 else 4)
+                nTLBWays = 64,                  // DTLBReach64: 64 independent base-page tags (was 32 x 4 sectors)
+                nTLBBasePageSectors = 1,
+                nTLBSuperpages = 32)            // DTLBReach64: 32 superpages (was 4)
             ),
             icache = Some(
               // ICache64K8wPLRU: 128 sets = 64 KiB 8-way, index {VA[12], PA[11:6]} (was nSets=64)
               // WideFetch32: 32 B fetch = two 16 B banks of the 128-bit rows (was fetchBytes=4*4)
-              // ICacheStreamFill: rowBits 128 -> 256 (a 64 B line in 2 refill beats, each writing both banks; WithBoomICacheStreamFill)
-              ICacheParams(rowBits = if (site(BoomICacheStreamFillKey)) 256 else 128, nSets=128, nWays=8, fetchBytes=2*16)
+              // ICacheStreamFill: rowBits 128 -> 256 (a 64 B line in 2 refill beats, each writing both banks)
+              // ITLB128x8: 128 base-page translations in 16 sets of 8 ways, 4 superpage entries
+              ICacheParams(rowBits = 256, nSets=128, nWays=8, fetchBytes=2*16,
+                nTLBSets = 16, nTLBWays = 8, nTLBBasePageSectors = 1, nTLBSuperpages = 4)
             ),
             tileId = i + idOffset
           ),
@@ -782,23 +772,12 @@ class WithNCS152DefaultBooms(n: Int = 1) extends Config(
 class WithTAGELBPD extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
-      // WideFetch32: 8-slot banks (fetchWidth 16) need ~221 meta bits (TAGE 112, loop 80, BIM 16, uBTB 12, BTB 1)
-      // Tage8RasCkpt: TAGE8 meta is 26 b/slot (allocate2, alt, alt_ctr, alt_pred): 8-slot banks need 317 bits
-      // (TAGE 208, loop 80, BIM 16, uBTB 12, BTB 1), 4-slot banks 161; its longest table uses 100 history bits.
-      // TageSC: +2 b/slot (sc_pred, sc_low): 8-slot banks need 333 bits (TAGE 224; 336 still holds them), 4-slot banks
-      // 169 (the composer requires the sum to stay below bpdMaxMetaLength, so 176 there)
-      // SlotWay8-TAGE: +12 b/slot (provider / alt / two allocation ways, 3 b each), loop predictor removed: 8-slot banks
-      // need 349 bits (TAGE 320, BIM 16, uBTB 12, BTB 1), 4-slot banks 177 (184). Both also hold the flag-off meta.
-      bpdMaxMetaLength = if (tp.tileParams.core.fetchWidth > 8) {
-                           if (tp.tileParams.core.enableTage8) { if (tp.tileParams.core.enableSlotWayTage8) 352 else 336 } else 256 }
-                         else { if (tp.tileParams.core.enableTage8) {
-                           if (tp.tileParams.core.enableSlotWayTage8) 184 else if (tp.tileParams.core.enableTageSC) 176 else 168 }
-                           else 120 },
-      globalHistoryLength = if (tp.tileParams.core.enableTage8) 128 else 64,
-      // TageSC: the corrector's L4 / L11 tables read BOOM's block-local history (LocalBranchPredictorBank, saved per FTQ
-      // entry and restored on mispredict / repair updates): 256 sets x 11 bits per bank (was off: 1 bit, 0 sets)
-      localHistoryLength = if (tp.tileParams.core.enableTageSC) 11 else 1,
-      localHistoryNSets = if (tp.tileParams.core.enableTageSC) 256 else 0,
+      // WideFetch32: 8-slot banks (fetchWidth 16) need ~221 meta bits (TAGE 112, loop 80, BIM 16, uBTB 12, BTB 1).
+      // WithBoomTage8RasCkpt raises this and globalHistoryLength; WithBoomTageSC sets the local history.
+      bpdMaxMetaLength = if (tp.tileParams.core.fetchWidth > 8) 256 else 120,
+      globalHistoryLength = 64,
+      localHistoryLength = 1,
+      localHistoryNSets = 0,
       branchPredictor = ((resp_in: BranchPredictionBankResponse, p: Parameters) => {
         // Tage8RasCkpt: read the final tile parameters (like enableCompactITTAGE below). TAGE8: 8 tables of 128 rows
         // (16,384 tagged entries, as the 6 stock tables), histories 2..100; BIM 2048 -> 1024 sets pays for the tags.
@@ -1071,7 +1050,14 @@ class WithBoomTage8RasCkpt(tage8: Boolean = true, rasCkpt: Int = 8) extends Conf
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       enableTage8       = tage8,
-      numRasCkptEntries = rasCkpt
+      numRasCkptEntries = rasCkpt,
+      // TAGE8 meta is 26 b/slot (allocate2, alt, alt_ctr, alt_pred): 8-slot banks need 317 bits (TAGE 208, loop 80, BIM 16,
+      // uBTB 12, BTB 1), 4-slot banks 161. TageSC adds 2 b/slot (333 / 169); SlotWay8-TAGE adds 12 b/slot and drops the
+      // loop predictor (349 / 177). The composer requires the sum to stay below bpdMaxMetaLength: 352 / 184 hold all three.
+      bpdMaxMetaLength    = if (!tage8) tp.tileParams.core.bpdMaxMetaLength
+                            else if (tp.tileParams.core.fetchWidth > 8) 352 else 184,
+      // the longest TAGE8 table uses 100 history bits
+      globalHistoryLength = if (tage8) 128 else tp.tileParams.core.globalHistoryLength
     )))
     case other => other
   }
@@ -1092,7 +1078,11 @@ class WithBoomTageSC(sc: Boolean = true, ghistSubBankBytes: Int = 4) extends Con
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       enableTageSC      = sc,
-      ghistSubBankBytes = ghistSubBankBytes
+      ghistSubBankBytes = ghistSubBankBytes,
+      // the corrector's L4 / L11 tables read BOOM's block-local history (LocalBranchPredictorBank, saved per FTQ entry and
+      // restored on mispredict / repair updates): 256 sets x 11 bits per bank (WithTAGELBPD: 1 bit, 0 sets)
+      localHistoryLength = if (sc) 11 else tp.tileParams.core.localHistoryLength,
+      localHistoryNSets  = if (sc) 256 else tp.tileParams.core.localHistoryNSets
     )))
     case other => other
   }
@@ -1125,9 +1115,8 @@ class WithBoomL0Fetch(enable: Boolean = true, sets: Int = 32, ways: Int = 4) ext
 })
 
 // DTLBReach64: 64 independent base-page tags, 32 superpages, and refill-cycle retry readiness.
-// Geometry is supplied to WithNMegaBoomsBigCaches instead of overriding its cache parameters.
+// The geometry (64 base-page ways, 32 superpages) is set in WithNMegaBoomsBigCaches; this sets the early retry.
 class WithBoomDTLBReach(enable: Boolean = true, earlyRetry: Boolean = true) extends Config((site, here, up) => {
-  case BoomDTLBReachKey => enable
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       enableDTLBEarlyRetry = enable && earlyRetry)))
@@ -1161,15 +1150,9 @@ class WithBoomSpecHitWake(enable: Boolean = true, hitPredEntries: Int = 256) ext
   }
 })
 
-// IntRename180: enough integer destinations for the existing 128-entry ROB and preselectors.
-// Keep the assignment in WithNMegaBoomsBigCaches; disable restores its parent 128 entries.
-class WithBoomIntRename180(enable: Boolean = true) extends Config((site, here, up) => {
-  case BoomIntRenameEntriesKey => if (enable) 180 else 128
-})
-
 /** ICacheStreamFill (struct design, icache_itlb): a new L1I refill engine; array organization, set index, tags and the
- *  frontend interface are unchanged. A 64 B line arrives in 2 beats of 256 bits (rowBits 128 -> 256 through
- *  BoomICacheStreamFillKey in WithNMegaBoomsBigCaches; the TLWidthWidget on the 256-bit system bus is then a pass-through),
+ *  frontend interface are unchanged. A 64 B line arrives in 2 beats of 256 bits (rowBits 128 -> 256, set in
+ *  WithNMegaBoomsBigCaches; the TLWidthWidget on the 256-bit system bus is then a pass-through),
  *  each beat writing both banks of only its victim way, so s0 keeps fetching from the other ways during fills (a lookup
  *  that hits a way written in its s0 cycle replays). nFillBufs non-blocking fill buffers (TileLink sources 0..n-1): a
  *  demand miss takes any free buffer, a prefetch only while >= 2 are free, and a miss to a line a buffer already holds
@@ -1177,10 +1160,9 @@ class WithBoomIntRename180(enable: Boolean = true) extends Config((site, here, u
  *  from the cache (the parity-split tag arrays already read set X+1) and in no buffer; the stream continues on the first
  *  response for its next line; prefetch fills do not touch the PLRU (LRU insertion). earlyRestart: an s2 lookup that
  *  misses the arrays but finds its bytes in the restart buffer (the beats of the fill being received) is answered from it.
- *  WithBoomICacheStreamFill(nFillBufs = 1) builds the parent (128-bit rows, one blocking refill). */
+ *  WithBoomICacheStreamFill(nFillBufs = 1) gives one blocking refill (the rows stay 256-bit). */
 class WithBoomICacheStreamFill(nFillBufs: Int = 4, nextLine: Boolean = true, earlyRestart: Boolean = true)
   extends Config((site, here, up) => {
-  case BoomICacheStreamFillKey => nFillBufs > 1
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       icacheFillBufs           = nFillBufs,
@@ -1233,7 +1215,7 @@ class WithBoomSfbPort(enable: Boolean = true, port: Int = 3) extends Config((sit
   }
 })
 
-/** LSQRelief (struct design, lsu): (A) LDQ 48 -> 64 (63 usable) through BoomLdqEntriesKey in WithNMegaBoomsBigCaches.
+/** LSQRelief (struct design, lsu): (A) LDQ 48 -> 64 (63 usable), set in WithNMegaBoomsBigCaches.
  *  (B) storePair: when the committed store at stq_execute_head fires on pipe 0, the next STQ entry joins the same D-cache
  *  write if it is a committed plain store, both addresses are translated and cacheable, both lie in one aligned 8-byte
  *  word and the union of their byte masks is a naturally aligned 1/2/4/8-byte block; the response marks both succeeded.
@@ -1244,10 +1226,9 @@ class WithBoomSfbPort(enable: Boolean = true, port: Int = 3) extends Config((sit
  *  pipe 1 (16% of exchange2's cycles), so it waits ~24 cycles: at 48, yielded loads blocked the ROB head in 8.5% of
  *  exchange2 c10's cycles (0.6% before) while its STQ never filled. At 56 half as many yields (a quarter on perlbench
  *  c5) keep the STQ full in < 0.2% of cycles (drain replay of the c10 / perlbench c5 traces).
- *  Fallbacks: WithBoomLSQRelief(ldq = 48) / (storePair = false) / (drainPriority = false). */
-class WithBoomLSQRelief(ldq: Int = 64, storePair: Boolean = true, drainPriority: Boolean = true, threshold: Int = 56,
+ *  Fallbacks: WithBoomLSQRelief(storePair = false) / (drainPriority = false). */
+class WithBoomLSQRelief(storePair: Boolean = true, drainPriority: Boolean = true, threshold: Int = 56,
                         nackCooldown: Int = 8) extends Config((site, here, up) => {
-  case BoomLdqEntriesKey => ldq
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       enableStorePair        = storePair,
@@ -1340,30 +1321,13 @@ class WithBoomStreamFillPort(enable: Boolean = true, retries: Int = 16) extends 
   }
 })
 
-/** BranchTags32 (struct design, decode): n in-flight branch tags (maxBrCount 20 -> n). A tag is held by every non-SFB
- *  conditional branch and every JALR from decode to resolution; with all tags held, decode stalls at the next such
- *  branch. maxBrCount stays set where it lives, in WithNMegaBoomsBigCaches, through BoomBranchTagsKey; it sizes the
- *  rename map / free-list branch snapshots and every uop's br_mask (brTagSz stays 5 bits). No logic changes.
- *  WithBoomBranchTags32(n = 20) builds the parent. */
-class WithBoomBranchTags32(n: Int = 32) extends Config((site, here, up) => {
-  case BoomBranchTagsKey => n
-})
-
-/** Rob192 (struct design, ooo): the reorder buffer grows 128 -> n entries (n / coreWidth rows of coreWidth banks).
- *  The one window limit of the parent: at 128 its integer PRF and LDQ still have room when the ROB fills. No logic
- *  change: the ROB, its row pointers (WrapInc/WrapDec take the non-power-of-2 path), ExecuteRedirect's IsOlder
- *  compares and FastFlushRestore's squash loop are parameterised by numRobEntries/numRobRows/robAddrSz.
- *  WithBoomRob192(128) builds the parent. */
-class WithBoomRob192(n: Int = 192) extends Config((site, here, up) => {
-  case BoomRobEntriesKey => n
-})
-
 /** SlotWay8-TAGE (struct design, branch_predictor): every TAGE8 table becomes 128 rows x 8 slot-tagged ways per bank
  *  (TageWayTable: {valid, slot, tag, ctr} per way, u in the hi / lo arrays; same 16,384 entries, same 128-row SRAM
  *  depth and histories), tags +2 (9..12) with the ITTAGE-form hash, allocation into the row's lowest invalid / u == 0
  *  way, provider / alt / allocation ways in the meta (40 b per slot), and the loop predictor removed from the
  *  composition. The f2 way select is one-hot; TAGE8's rules, TageSC and EarlyPredict consume per-slot hit/ctr/u as
- *  before. The tables, the composition and bpdMaxMetaLength (352 / 184) are set in WithTAGELBPD, keyed on the flag.
+ *  before. The tables and the composition are set in WithTAGELBPD, keyed on the flag; bpdMaxMetaLength (352 / 184) in
+ *  WithBoomTage8RasCkpt.
  *  WithBoomSlotWayTAGE8(false) builds the parent's TAGE. */
 class WithBoomSlotWayTAGE8(enable: Boolean = true) extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
@@ -1426,19 +1390,6 @@ class WithBoomF4DecodeBypass(enable: Boolean = true) extends Config((site, here,
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
       enableFBDecodeBypass = enable)))
-    case other => other
-  }
-})
-
-/** ITLB128x8: 128 base-page translations, 16 sets of 8 ways; four superpage entries stay unchanged. */
-class WithBoomITLB128x8(enable: Boolean = true) extends Config((site, here, up) => {
-  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
-    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
-      icache = tp.tileParams.icache.map(_.copy(
-        nTLBSets = if (enable) 16 else 1,
-        nTLBWays = if (enable) 8 else 64,
-        nTLBBasePageSectors = 1,
-        nTLBSuperpages = 4))))
     case other => other
   }
 })

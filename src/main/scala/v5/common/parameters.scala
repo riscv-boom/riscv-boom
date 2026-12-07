@@ -38,23 +38,23 @@ case class BoomCoreParams(
   numFpPhysRegisters: Int = 64,
   maxBrCount: Int = 4,
   numFetchBufferEntries: Int = 16,
-  enableLineCrossFetch: Boolean = true,  // SeamlessFetch: 32 B packets may cross the 64 B line (same page, next line must hit)
-  enableFBDecodeBypass: Boolean = true, // F4DecodeBypass (fetch): the registered F4 packet fills the FB head row's free
+  enableLineCrossFetch: Boolean = false,  // SeamlessFetch: 32 B packets may cross the 64 B line (same page, next line must hit)
+  enableFBDecodeBypass: Boolean = false, // F4DecodeBypass (fetch): the registered F4 packet fills the FB head row's free
                                          // lanes at decode (WithBoomF4DecodeBypass)
   // L0FetchCache (fetch): a 4 KiB virtually tagged L0 instruction store looked up with the L1I; from a frontend restart
   // until its first miss, hits go s1 -> f3 (a 2-stage fetch path)
-  enableL0Fetch: Boolean = true,
+  enableL0Fetch: Boolean = false,
   l0FetchSets: Int = 32,                 // L0FetchCache: sets per array (two arrays: even and odd 16 B banks)
   l0FetchWays: Int = 4,                  // L0FetchCache: ways (true LRU)
   // L0RegEntry (fetch): an L0 packet's first F3 cycle uses the registered f1 directions; TAGE's f2 decision checks them
   // and holds the packet in F3 a cycle on a mismatch (WithBoomL0RegEntry; the L0 path needs it)
-  enableL0RegEntry: Boolean = true,
+  enableL0RegEntry: Boolean = false,
   enableAgePriorityIssue: Boolean = true,
   enablePrefetching: Boolean = false,
-  enableMshrRotate: Boolean = true, // State-only next allocation choice excludes the current MSHR when another is ready
+  enableMshrRotate: Boolean = false, // State-only next allocation choice excludes the current MSHR when another is ready
   // L1DStreamFill (dcache_dtlb): a confirmed-stream L1D prefetcher whose lines are filled into the cache (with
   // enablePrefetching; the next-line slot stays as the fallback). WithBoomL1DStreamFill
-  enableL1DStreamFill: Boolean = true,
+  enableL1DStreamFill: Boolean = false,
   l1dStreamEntries: Int = 8,          // streams, fully associative by 4 KiB physical page
   l1dStreamNearDistance: Int = 1,     // lines ahead at conf 2 (aggressive mode)
   l1dStreamMaxDistance: Int = 4,      // lines ahead at conf 3 (aggressive; conservative: max / 2)
@@ -63,24 +63,24 @@ case class BoomCoreParams(
   l1dStreamEpoch: Int = 64,           // used + unused outcomes per accuracy-throttle decision
   // StreamFillPort (dcache_dtlb): L1DStreamFill's confirmed-stream fills probe a private third copy of the L1D tags and
   // enter the MSHR file through a lowest-priority request input (needs enableL1DStreamFill). WithBoomStreamFillPort
-  enableStreamFillPort: Boolean = true,
+  enableStreamFillPort: Boolean = false,
   streamFillPortRetries: Int = 16,    // refused / re-probe P2 cycles before a stream-fill candidate is dropped
   // LowLatencyMissPath (memory_system): shorter L1D miss path (BoomMSHR / BoomMSHRFile)
-  mshrAcquireOnAlloc: Boolean = true,  // send the Acquire in the MSHR allocation cycle
-  mshrEarlyRestart: Boolean = true,    // answer the RPQ-head load from the arriving grant beat
-  mshrFlowResp: Boolean = true,        // flow MSHR response queue (no cycle when empty)
-  mshrFastPrefetchHit: Boolean = true, // a demand load hitting a parked next-line prefetch drains from the line buffer
-  enableFastInstall: Boolean = true,   // FastInstall-R (dcache_dtlb): a clean-victim load / stream-fill refill writes its
+  mshrAcquireOnAlloc: Boolean = false,  // send the Acquire in the MSHR allocation cycle
+  mshrEarlyRestart: Boolean = false,    // answer the RPQ-head load from the arriving grant beat
+  mshrFlowResp: Boolean = false,        // flow MSHR response queue (no cycle when empty)
+  mshrFastPrefetchHit: Boolean = false, // a demand load hitting a parked next-line prefetch drains from the line buffer
+  enableFastInstall: Boolean = false,   // FastInstall-R (dcache_dtlb): a clean-victim load / stream-fill refill writes its
                                        // beats into the data array as they arrive and its tag after the last one
-  enableDTLBEarlyRetry: Boolean = true, // DTLBReach64: announce readiness in the refill cycle
+  enableDTLBEarlyRetry: Boolean = false, // DTLBReach64: announce readiness in the refill cycle
   // DTLBMissQueue (dcache_dtlb): non-blocking L1 DTLB misses (pending-translation queue in NBDTLB, one walker)
-  dtlbMissQueueEntries: Int = 4,          // pending-translation queue entries (0 = the parent's one-miss-at-a-time DTLB)
-  enableDTLBRefillBypass: Boolean = true, // a lookup in the refill cycle hits on the refilling translation; the oldest
+  dtlbMissQueueEntries: Int = 0,          // pending-translation queue entries (0 = the parent's one-miss-at-a-time DTLB)
+  enableDTLBRefillBypass: Boolean = false, // a lookup in the refill cycle hits on the refilling translation; the oldest
                                           // load waiting on it retries in that cycle
-  enableConfirmedLoadWake: Boolean = true, // ConfirmedLoadWake: tags from the final successful load response
+  enableConfirmedLoadWake: Boolean = false, // ConfirmedLoadWake: tags from the final successful load response
   // SpecHitWake-F (issue): a first-try integer load predicted to hit announces its pdst at D-cache s1; speculation-safe
   // consumers may issue a cycle before the confirmed wakeup, cancelled by a registered per-pipe miss (WithBoomSpecHitWake)
-  enableSpecHitWake: Boolean = true,
+  enableSpecHitWake: Boolean = false,
   shwHitPredEntries: Int = 256,            // per-PC 2-bit hit counters (0: announce every eligible load)
   enableFastLoadUse: Boolean = false, // ConfirmedLoadWake owns the special load ports by default
   enableCommitMapTable: Boolean = false,
@@ -89,45 +89,45 @@ case class BoomCoreParams(
   sfbGuardConstReturn: Boolean = true,   // SelectiveSFB: a li/c.li/lui a0 shadow keeps its hammock a normal branch
   sfbMaxOffsetBytes: Int = 32,           // SelectiveSFB: convert only branches whose target is <= this many bytes ahead
   enableGHistStallRepair: Boolean = true,
-  enableFineGHist: Boolean = true,       // WideFetch32: one global-history bit per 8 B sub-bank of a 16 B predictor bank
+  enableFineGHist: Boolean = false,       // WideFetch32: one global-history bit per 8 B sub-bank of a 16 B predictor bank
   enableBTBFastRepair: Boolean = true,
-  enableEarlyRedirect: Boolean = true,      // ExecuteRedirect: mispredict redirect at b1 (JALRs, uncovered branches) from 2 extra FTQ read ports
-  enableExecuteRedirect: Boolean = true,    // ExecuteRedirect: conditional-branch mispredict redirect in the branch's execute cycle (needs the b1 path)
-  enableFastFlushRestore: Boolean = true,   // FastRecovery: a ROB flush restores rename state from the committed map in one cycle (no rollback walk)
-  enableLightFence: Boolean = true,         // LightFence (ooo): FENCE without empty-ROB wait / refetch, AMOs without refetch
+  enableEarlyRedirect: Boolean = false,      // ExecuteRedirect: mispredict redirect at b1 (JALRs, uncovered branches) from 2 extra FTQ read ports
+  enableExecuteRedirect: Boolean = false,    // ExecuteRedirect: conditional-branch mispredict redirect in the branch's execute cycle (needs the b1 path)
+  enableFastFlushRestore: Boolean = false,   // FastRecovery: a ROB flush restores rename state from the committed map in one cycle (no rollback walk)
+  enableLightFence: Boolean = false,         // LightFence (ooo): FENCE without empty-ROB wait / refetch, AMOs without refetch
   lightFenceNonUnique: Boolean = true,      // LightFence: false = FENCE stays unique, only its refetch is dropped (fallback)
-  enableRelaxedAmoStore: Boolean = true,   // RelaxedAmoStore (ooo): AMOSWAP.W/D with rd = x0, aq = rl = 0 decodes as SW/SD
+  enableRelaxedAmoStore: Boolean = false,   // RelaxedAmoStore (ooo): AMOSWAP.W/D with rd = x0, aq = rl = 0 decodes as SW/SD
                                            // rs2, 0(rs1) (no unique wait / ROB drain) (WithBoomRelaxedAmoStore)
-  retHoldCycles: Int = 4,                  // RetHold (ooo): max cycles a return waits at dispatch for its successor packet
+  retHoldCycles: Int = 0,                  // RetHold (ooo): max cycles a return waits at dispatch for its successor packet
                                            // (youngest in rename-2, decode empty); 0 = off (WithBoomRetHold)
   // FastIssue (issue): dispatch-cycle issue, jump-unit fast wakeup, drain-aware load ports
-  enableDispatchIssue: Boolean = true,      // a dispatching uop whose operands are ready in the busy table may issue in its dispatch cycle
+  enableDispatchIssue: Boolean = false,      // a dispatching uop whose operands are ready in the busy table may issue in its dispatch cycle
   dispatchIssueIntIQ: Boolean = true,       // ... from the int IQ
   dispatchIssueMemIQ: Boolean = true,       // ... from the mem IQ
-  enableJmpFastWakeup: Boolean = true,      // AUIPC/JAL/JALR results wake consumers at issue (fast wakeup), not at writeback
-  enableStoreDrainSteer: Boolean = true,    // while committed stores back up, loads take the highest free mem port (pipe 0 drains stores)
+  enableJmpFastWakeup: Boolean = false,      // AUIPC/JAL/JALR results wake consumers at issue (fast wakeup), not at writeback
+  enableStoreDrainSteer: Boolean = false,    // while committed stores back up, loads take the highest free mem port (pipe 0 drains stores)
   storeDrainSteerDepth: Int = 4,            // ... the number of committed, unfired stores that raises the hint
   // DispatchPack (decode): the decode->dispatch handoff charges ROB rows and IQ entries per uop, not per lane
-  enableRowPack: Boolean = true,            // a decode group that fired only part of the fetch-buffer head row keeps the ROB tail row open
-  enableRankAdmit: Boolean = true,          // lane w needs rank+1 free entries in each IQ it uses (rank = earlier valid lanes using it), not w+1 in every IQ
+  enableRowPack: Boolean = false,            // a decode group that fired only part of the fetch-buffer head row keeps the ROB tail row open
+  enableRankAdmit: Boolean = false,          // lane w needs rank+1 free entries in each IQ it uses (rank = earlier valid lanes using it), not w+1 in every IQ
   useAtomicsOnlyForIO: Boolean = false,
   ftq: FtqParameters = FtqParameters(),
   intToFpLatency: Int = 2,
   imulLatency: Int = 3,
-  enableFastIntDiv: Boolean = true,      // FastMulDiv-R4: BoomMulDiv (fastDivUnroll quotient bits/cycle + zero-quotient early-out)
-  enableDivAlignNoTail: Boolean = true, // Registered word divide-by-two response beside the iterative divider
+  enableFastIntDiv: Boolean = false,      // FastMulDiv-R4: BoomMulDiv (fastDivUnroll quotient bits/cycle + zero-quotient early-out)
+  enableDivAlignNoTail: Boolean = false, // Registered word divide-by-two response beside the iterative divider
   fastDivUnroll: Int = 2,                // FastMulDiv-R4: 2 = radix-4
-  enableDivIssueLatch: Boolean = true,   // FastMulDiv-R4: 1-entry divide latch in front of the divider
-  enableFastMul: Boolean = true,         // FastMulDiv-R4: multiplier without its input register + early MUL wakeup
+  enableDivIssueLatch: Boolean = false,   // FastMulDiv-R4: 1-entry divide latch in front of the divider
+  enableFastMul: Boolean = false,         // FastMulDiv-R4: multiplier without its input register + early MUL wakeup
   // MulDivChain (function_units, WithBoomMulDivChain): (A) multiply-to-use 2: the product is bypassed from the
   // multiplier's first output register in E+1 and the MUL wakes its dependents from register read; (B) the divider
   // without control bubbles: no 1-bit tail after an early-out alignment, the next divide enters in the response cycle,
   // and a word divide by +/-2 frees the divider at its early answer
-  enableMulUse2: Boolean = true,
-  enableDivNoBubble: Boolean = true,
-  enableStoreDataPort: Boolean = true,   // StoreDataPort-Split: a store-data unit on a 3rd mem-IQ issue port takes the
+  enableMulUse2: Boolean = false,
+  enableDivNoBubble: Boolean = false,
+  enableStoreDataPort: Boolean = false,   // StoreDataPort-Split: a store-data unit on a 3rd mem-IQ issue port takes the
                                          // data half of a split integer store (FU_STD); STAD/STA keep the AGU ports
-  enableSfbPort: Boolean = true,         // SfbPort3: SFB predicate setters (FU_SFB) issue on int ALU port sfbPort, which
+  enableSfbPort: Boolean = false,         // SfbPort3: SFB predicate setters (FU_SFB) issue on int ALU port sfbPort, which
   sfbPort: Int = 3,                      // also drives the predicate wakeup / bypass / write (was the jump unit's port 0)
   nPerfCounters: Int = 0,
   numRXQEntries: Int = 4,
@@ -135,14 +135,14 @@ case class BoomCoreParams(
   numDCacheBanks: Int = 1,
   nPMPs: Int = 8,
   enableICacheDelay: Boolean = false,
-  enableICachePLRU: Boolean = true,      // ICache64K8wPLRU: tree-PLRU L1I replacement (else LFSR random)
+  enableICachePLRU: Boolean = false,      // ICache64K8wPLRU: tree-PLRU L1I replacement (else LFSR random)
   // ICacheStreamFill (icache_itlb): L1I refill engine; the 2-beat 256-bit refill (rowBits) is set in WithNMegaBoomsBigCaches
-  icacheFillBufs: Int = 4,                  // outstanding L1I refills (= TileLink source ids); 1 = the parent's refill path
+  icacheFillBufs: Int = 1,                  // outstanding L1I refills (= TileLink source ids); 1 = the parent's refill path
   enableICacheNextLinePF: Boolean = true,   // next-line stream prefetch into the L1I (LRU insertion)
   enableICacheEarlyRestart: Boolean = true, // answer s2 from the restart buffer (the beats of the fill being received)
   // ICacheFillBypass (icache_itlb): the refill engine never drops a fetch, and early restart from the arriving beat
-  enableICacheFillBypass: Boolean = true,   // 1R1W L1I tag arrays (no lookup dropped in a fill's completion cycle) + s2-time restart match
-  enableICacheFillDBypass: Boolean = true,  // ... also forward the D beat arriving in the s2 cycle
+  enableICacheFillBypass: Boolean = false,   // 1R1W L1I tag arrays (no lookup dropped in a fill's completion cycle) + s2-time restart match
+  enableICacheFillDBypass: Boolean = false,  // ... also forward the D beat arriving in the s2 cycle
   enableTMACounters: Boolean = false,
   enableMemOrderCounters: Boolean = false,
   enableDataDepCounters: Boolean = false,
@@ -151,7 +151,7 @@ case class BoomCoreParams(
 
   /* branch prediction */
   enableBranchPrediction: Boolean = true,
-  enableCompactITTAGE: Boolean = true,
+  enableCompactITTAGE: Boolean = false,
   branchPredictor: Function2[BranchPredictionBankResponse, Parameters, Tuple2[Seq[BranchPredictorBank], BranchPredictionBankResponse]] = ((resp_in: BranchPredictionBankResponse, p: Parameters) => (Nil, resp_in)),
   globalHistoryLength: Int = 64,
   localHistoryLength: Int = 32,
@@ -159,20 +159,20 @@ case class BoomCoreParams(
   bpdMaxMetaLength: Int = 120,
   numRasEntries: Int = 32,
   enableRasTopRepair: Boolean = true,
-  enableTage8: Boolean = true,           // Tage8RasCkpt: 8-table TAGE (same 16K entries, histories to 100 bits), 2-entry allocation, alt update, adaptive alt-on-new
-  numRasCkptEntries: Int = 8,            // Tage8RasCkpt: RAS entries (top + 7 below) checkpointed per FTQ entry and restored on a redirect (1 = top only)
+  enableTage8: Boolean = false,           // Tage8RasCkpt: 8-table TAGE (same 16K entries, histories to 100 bits), 2-entry allocation, alt update, adaptive alt-on-new
+  numRasCkptEntries: Int = 1,            // Tage8RasCkpt: RAS entries (top + 7 below) checkpointed per FTQ entry and restored on a redirect (1 = top only)
   // TageSC (branch_predictor): statistical corrector on TAGE8 (bias, bias x confidence, 2 global and 2 block-local
   // history tables of 6-bit counters per bank, read at f1, final bit selected at f2/f3) + 4 B global-history granularity
-  enableTageSC: Boolean = true,
+  enableTageSC: Boolean = false,
   // SlotWay8-TAGE (branch_predictor): TAGE8 tables of 128 rows x 8 slot-tagged ways (tags 9..12, ITTAGE-form hash),
   // provider / alt / allocation ways in the meta, no loop predictor (WithTAGELBPD, WithBoomSlotWayTAGE8)
-  enableSlotWayTage8: Boolean = true,
-  enableTageWayVictim: Boolean = true,      // TageWayVictim (branch_predictor): slot-way TAGE victim = lowest invalid way, else a
+  enableSlotWayTage8: Boolean = false,
+  enableTageWayVictim: Boolean = false,      // TageWayVictim (branch_predictor): slot-way TAGE victim = lowest invalid way, else a
                                            // weak u == 0 way, else any u == 0 way, from a per-table LFSR start (WithBoomTageWayVictim)
-  ghistSubBankBytes: Int = 4,            // TageSC: one global-history bit per this many bytes of a predictor bank (WideFetch32: 8)
-  bpdBtbAtF1: Boolean = true,     // EarlyPredict: BTB hits (+ BIM direction) drive the f1 prediction; the FA-uBTB covers BTB misses
-  enableEarlyRAS: Boolean = true, // EarlyPredict: BTB-predicted returns read an early RAS copy at f1/f2; predicted calls push into it
-  btbOffsetSz: Int = 21,          // EarlyPredict: BTB target-offset width (stock 13); farther targets use the ebtb
+  ghistSubBankBytes: Int = 8,            // TageSC: one global-history bit per this many bytes of a predictor bank (WideFetch32: 8)
+  bpdBtbAtF1: Boolean = false,     // EarlyPredict: BTB hits (+ BIM direction) drive the f1 prediction; the FA-uBTB covers BTB misses
+  enableEarlyRAS: Boolean = false, // EarlyPredict: BTB-predicted returns read an early RAS copy at f1/f2; predicted calls push into it
+  btbOffsetSz: Int = 13,          // EarlyPredict: BTB target-offset width (stock 13); farther targets use the ebtb
 
   /* more stuff */
   useCompressed: Boolean = true,
@@ -192,38 +192,38 @@ case class BoomCoreParams(
   nL2TLBWays: Int = 1,
   // TranslationReach (dcache_dtlb): L2-TLB section for 2 MiB leaves (rocket PTW; 0 = none). The DTLB early retry
   // (enableDTLBEarlyRetry) is DTLBReach64's, above.
-  override val nL2TLBSuperpageEntries: Int = 256,
+  override val nL2TLBSuperpageEntries: Int = 0,
   override val nL2TLBSuperpageWays: Int = 4,
   // ParallelWalk (memory_system): leaf-PTE read slots in the PTW (walks with a PTE read in flight: 1 + slots); the DTLB
   // PTQ keeps that many walks in flight and the LSU that many hella reads (WithBoomParallelWalk; 0 = one walk)
-  override val nPTWLeafSlots: Int = 2,
+  override val nPTWLeafSlots: Int = 0,
   // WalkOverlap (dcache_dtlb): a finished leaf slot completes while the walker FSM is busy (s_req / s_wait1 without an
   // L2-TLB result or GPA fault, s_wait3 without the FSM's PTE response), not only in s_ready (WithBoomWalkOverlap)
-  override val ptwEarlyGrant: Boolean = true,
+  override val ptwEarlyGrant: Boolean = false,
   // OrderGuard2 (lsu): memory-ordering speculation
-  enableUntranslatedStoreGuard: Boolean = true, // a load whose page-offset dword overlaps an older untranslated store sleeps until it translates
-  enableFastStaRetry: Boolean = true,           // STA retry before load retry; an untranslated store may retry once per DTLB refill while the walker is busy
-  enableStoreSets: Boolean = true,              // store-set dependence predictor (SSIT + LFST): predicted loads sleep until their store translates
+  enableUntranslatedStoreGuard: Boolean = false, // a load whose page-offset dword overlaps an older untranslated store sleeps until it translates
+  enableFastStaRetry: Boolean = false,           // STA retry before load retry; an untranslated store may retry once per DTLB refill while the walker is busy
+  enableStoreSets: Boolean = false,              // store-set dependence predictor (SSIT + LFST): predicted loads sleep until their store translates
   ssitEntries: Int = 1024,                      // store-set ID table entries (PC-indexed, loads and stores)
   numStoreSets: Int = 128,                      // last-fetched-store table entries (= store-set IDs)
   ssitClearCycles: Int = 1 << 22,               // the SSIT valid bits clear every ssitClearCycles cycles
-  enableSafeLoadPick: Boolean = true,           // SafeLoadPick (issue): the mem IQ's second AGU pick goes to the oldest ready load
+  enableSafeLoadPick: Boolean = false,           // SafeLoadPick (issue): the mem IQ's second AGU pick goes to the oldest ready load
                                                 // not predicted to depend on an older store (WithBoomSafeLoadPick)
   safeLoadPickEntries: Int = 1024,              // SafeLoadPick: PC-indexed 2-bit load-store dependence counters (SSIT hash)
   // ReplayWake (lsu): cheaper LSU load re-fires. Its STD-issue hint and (C) re-fire spec wakeups need SpecLoadWakeup,
   // which ConfirmedLoadWake replaces in this design, so only (A) and (B) are built.
-  enableLdLdParallel: Boolean = true, // (A) no ld-ld kill by an older overlapping load executing in s1 this cycle
-  enableFwdWake: Boolean = true,      // (B) a load waiting on store data sleeps until the data is written
+  enableLdLdParallel: Boolean = false, // (A) no ld-ld kill by an older overlapping load executing in s1 this cycle
+  enableFwdWake: Boolean = false,      // (B) a load waiting on store data sleeps until the data is written
   fwdWakeFirst: Boolean = true,       // (B) a woken forward-waiting load takes the LDQ re-fire select first
-  // LSQRelief (lsu): (A) LDQ 48 -> 64 is set in WithNMegaBoomsBigCaches (BoomLdqEntriesKey); (B) and (C) here
-  enableStorePair: Boolean = true,      // (B) two committed stores in one aligned 8-byte word commit as one D-cache write
-  enableDrainPriority: Boolean = true,  // (C) STQ >= drainPriorityThreshold: a pipe-0 incoming load yields the D-cache slot
+  // LSQRelief (lsu): (A) LDQ 48 -> 64 is set in WithNMegaBoomsBigCaches; (B) and (C) here
+  enableStorePair: Boolean = false,      // (B) two committed stores in one aligned 8-byte word commit as one D-cache write
+  enableDrainPriority: Boolean = false,  // (C) STQ >= drainPriorityThreshold: a pipe-0 incoming load yields the D-cache slot
                                         //     to the store drain
   drainPriorityThreshold: Int = 56,     // (C) valid STQ entries (perf_opt 0: 48 -> 56)
   drainNackCooldown: Int = 8,           // (C) no yields for this many cycles after a store nack
   // RefireSlot (lsu): a one-cycle mem-IQ port-1 hold for an old, ready LDQ re-fire / DTLB retry blocked by incoming ops
-  enableRefireSlot: Boolean = true,
-  enableBoundForwardRefire: Boolean = true, // Bind a store-data-wait refire hold to its LDQ / ROB owner
+  enableRefireSlot: Boolean = false,
+  enableBoundForwardRefire: Boolean = false, // Bind a store-data-wait refire hold to its LDQ / ROB owner
   refireSlotDepth: Int = 8,             // the hold candidate must be among this many oldest LDQ entries
   nLocalInterrupts: Int = 0,
   useNMI: Boolean = false,
