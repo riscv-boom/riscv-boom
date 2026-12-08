@@ -876,7 +876,8 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // SeamlessFetch: a packet is single-bank if it starts in the last bank of a page, or if it is a line-crossing access
   // whose second bank was masked off in F2 (the next line missed). This replaces "last bank in block" for the SFB
   // shadow window, the bank mask (a failed crossing's garbage bank must not set prev_half) and the fall-through.
-  val f3_single_bank  = mayNotBeDualBanked(f3_aligned_pc) ||
+  // One bank per packet (fetchWidth 4): never single-bank, as the parent's isLastBankInBlock (false with one bank).
+  val f3_single_bank  = if (nBanks == 1) false.B else mayNotBeDualBanked(f3_aligned_pc) ||
     (isLastBankInBlock(f3_aligned_pc) && !f3_imemresp.mask(fetchWidth-1, bankWidth).orR)
   val f3_bank_mask    = Mux(f3_single_bank, 1.U(2.W), bankMask(f3_imemresp.pc))
   val f3_is_rvc       = Wire(Vec(fetchWidth, Bool()))

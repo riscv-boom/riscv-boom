@@ -1452,3 +1452,55 @@ class WithBoomWalkOverlap(enable: Boolean = true) extends Config((site, here, up
     case other => other
   }
 })
+
+/** WithMiracleGro: every BOOM v5 core optimization found by the MiracleGro design-space exploration (struct designs
+ *  and parameter choices; the timing fixes are built unconditionally). Leaves out the TMA, counter and tracing
+ *  fragments. The L2 / memory-system half is chipyard.config.WithMiracleGro. Put it LEFT of WithNMegaBoomsBigCaches
+ *  (its fragments map over the tiles that builds); the fragments keep their order from MegaBoomMGBigCacheConfig
+ *  (WithBoomL0RegEntry's 8-way L0 must stay left of WithBoomL0Fetch). */
+class WithMiracleGro extends Config(
+  new WithBoomMulDivChain ++                                            // MulDivChain (function_units): MUL-to-use 2 (E+1 product bypass, register-read wakeup); divider without tail / response gap; +/-2 shortcut frees the divider
+  new WithBoomWalkOverlap ++                                            // WalkOverlap (dcache_dtlb): finished PTW leaf slots complete while the walker FSM is busy (sizes: ParallelWalk 3 slots, TranslationReach 8-way / PTE$ 64 below)
+  new WithBoomMshrRotate ++                                             // struct: remove the stale registered allocation candidate bubble
+  new WithBoomBoundForwardRefire ++                                     // struct: owned H+3 refire service, effective LDQ index registered
+  new WithBoomDivAlignNoTail ++                                         // struct: early word / +/-2 response; iterative busy interval retained
+  new WithBoomF4DecodeBypass ++                                         // F4DecodeBypass (fetch): registered F4 packet fills the FB head row's free lanes at decode
+  new WithBoomRefireSlot ++                                             // RefireSlot (lsu): mem-IQ port-1 hold for old LDQ re-fires blocked by incoming ops
+  new WithBoomSpecHitWake ++                                            // SpecHitWake-F (issue): s1 load-hit announce wakeup with a 256 x 2-bit per-PC hit filter, registered per-pipe cancel
+  new WithBoomFastInstall ++                                            // FastInstall-R (dcache_dtlb): clean-victim refills written at beat time, tag after the last beat (hit at grant + ~3)
+  new WithBoomStreamFillPort ++                                         // StreamFillPort (dcache_dtlb): stream fills probe a private L1D tag copy and take a lowest-priority MSHR input (no metaReadArb.in(5) wait)
+  new WithBoomL1DStreamFill ++                                          // L1DStreamFill (dcache_dtlb): confirmed-stream L1D prefetch filled into the cache (P-hit trained, 8 streams, <= 4 lines ahead)
+  new WithBoomLightFence ++                                             // LightFence (ooo): FENCE not unique / no refetch, no refetch after AMOs
+  new WithBoomSafeLoadPick ++                                           // SafeLoadPick (issue): 2nd AGU pick = oldest ready load not predicted to depend on an older store
+  new WithBoomRetHold ++                                                // RetHold (ooo): returns wait at dispatch for their successor packet (no false JALR recovery)
+  new WithBoomRelaxedAmoStore ++                                        // RelaxedAmoStore (ooo): relaxed amoswap rd=x0 decodes as a plain store (no unique ROB drain)
+  new WithBoomL0RegEntry ++                                             // L0RegEntry (fetch): L0 restart path enters F3 on registered f1 directions, TAGE-checked hold; 8-way L0
+  new WithBoomParallelWalk(leafSlots = 3) ++                            // ParallelWalk (memory_system): PTW leaf slots, 1 + leafSlots walks / hella reads in flight (WalkOverlap: 2 -> 3)
+  new WithBoomICacheFillBypass ++                                       // ICacheFillBypass (icache_itlb): 1R1W L1I tags (no fetch dropped at fill completion), s2-time early restart + D-beat bypass
+  new WithBoomICacheStreamFill ++                                       // ICacheStreamFill (icache_itlb): 2-beat 256-bit L1I refill, 4 fill buffers, next-line PF, early restart
+  new WithBoomConfirmedLoadWake ++                                      // ConfirmedLoadWake (issue)
+  new WithBoomDTLBMissQueue ++                                          // DTLBMissQueue (dcache_dtlb): 4-entry DTLB miss queue + refill bypass
+  new WithBoomDTLBReach ++                                              // DTLBReach64 (dcache_dtlb)
+  new WithBoomFastRecovery ++                                           // FastRecovery (ooo): FastFlushRestore (its ExecuteRedirect half is WithBoomExecuteRedirect below)
+  new WithBoomTageWayVictim ++                                          // TageWayVictim (branch_predictor): slot-way TAGE victim spread over weak / u == 0 ways from an LFSR start
+  new WithBoomSlotWayTAGE8 ++                                           // SlotWay8-TAGE (branch_predictor): TAGE8 128 rows x 8 slot-tagged ways, no loop predictor
+  new WithBoomTageSC ++                                                 // TageSC (branch_predictor): statistical corrector on TAGE8 + block-local history + 4 B ghist granularity
+  new WithBoomTage8RasCkpt ++                                           // Tage8RasCkpt (branch_predictor)
+  new WithBoomL0Fetch ++                                                // L0FetchCache (fetch): 4 KiB L0 instruction store, s1 -> f3 fetch path after restarts
+  new WithBoomSeamlessFetch ++                                          // SeamlessFetch (fetch)
+  new WithBoomWideFetch ++                                              // WideFetch32 (fetch)
+  new WithBoomSelectiveSFB ++                                           // Selective SFB (decode)
+  new WithBoomICache64KPLRU ++                                          // ICache64K8wPLRU (icache_itlb)
+  new WithBoomSfbPort ++                                                // SfbPort3 (function_units): SFB predicate setters issue on int port 3 (predicate wakeup / bypass / write from it)
+  new WithBoomStoreDataPort ++                                          // StoreDataPort-Split (function_units): store-data issue port for split stores' data halves
+  new WithBoomFastMulDiv ++                                             // FastMulDiv-R4 (function_units)
+  new WithBoomCompactITTAGE ++
+  new WithBoomDispatchPack ++                                           // decode: DispatchPack (RowPack: one ROB row per fetch-buffer row; RankAdmit: rank-based IQ admission)
+  new WithBoomReplayWake ++                                             // lsu: ReplayWake (same-cycle ld-ld pairs, store-data sleep; no STD-issue hint / re-fire spec wakeup without SpecLoadWakeup)
+  new WithBoomFastIssue ++                                              // issue: FastIssue (dispatch-cycle issue, JMP fast wakeup, drain-aware load ports)
+  new WithBoomExecuteRedirect ++                                        // ooo: ExecuteRedirect (E-cycle / b1 mispredict redirect)
+  new WithBoomEarlyPredict ++                                           // branch_predictor: EarlyPredict (BTB+BIM at f1, TAGE at f2, early RAS)
+  new WithBoomTranslationReach(l2tlbWays = 8, pteCacheEntries = 64) ++  // dcache_dtlb: TranslationReach (L2 TLB 2048 entries + 2 MiB section; WalkOverlap: 4 -> 8 ways, PTE cache 32 -> 64; L1 DTLB from WithBoomDTLBReach)
+  new WithBoomLSQRelief ++                                              // lsu: LSQRelief (LDQ 64, store-pair commit, drain priority)
+  new WithBoomOrderGuard2                                               // lsu: OrderGuard2 (untranslated-store guard, fast STA retry, store sets; LDQ/STQ 48/64 in WithNMegaBoomsBigCaches)
+)
