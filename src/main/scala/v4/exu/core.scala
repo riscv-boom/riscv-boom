@@ -1162,7 +1162,8 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
   // reading requires serializing the entire pipeline
   csr.io.fcsr_flags.valid := rob.io.commit.fflags.valid
   csr.io.fcsr_flags.bits  := rob.io.commit.fflags.bits
-  csr.io.set_fs_dirty.get := rob.io.commit.fflags.valid
+  csr.io.set_fs_dirty.get := rob.io.commit.fflags.valid ||
+    (rob.io.commit.arch_valids zip rob.io.commit.uops).map { case (v, u) => v && u.dst_rtype === RT_FLT }.reduce(_ || _)
 
   all_exe_units.map(i => i.io_fcsr_rm := csr.io.fcsr_rm)
   io.fcsr_rm := csr.io.fcsr_rm
