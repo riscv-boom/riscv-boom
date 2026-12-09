@@ -1070,7 +1070,11 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   // Extra I/O
   // Delay retire/exception 1 cycle
-  csr.io.retire    := RegNext(PopCount(rob.io.commit.arch_valids.asUInt))
+  val csr_uop        = csr_exe_unit.io.iresp.bits.uop
+  def isCsrUnique(u: MicroOp) = u.fu_code === FU_CSR && u.is_unique
+  val csr_uop_retire = csr_exe_unit.io.iresp.valid && isCsrUnique(csr_uop) && !csr.io.rw_stall && !csr_uop.is_sys_pc2epc
+  val com_retire     = (rob.io.commit.arch_valids zip rob.io.commit.uops) map { case (v, u) => v && !isCsrUnique(u) }
+  csr.io.retire    := RegNext(PopCount(com_retire)) + csr_uop_retire.asUInt
   csr.io.exception := RegNext(rob.io.com_xcpt.valid)
   // csr.io.pc used for setting EPC during exception or CSR.io.trace.
 
