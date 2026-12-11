@@ -564,7 +564,9 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     stq_enq_e.bits.data.valid &&
    !stq_enq_e.bits.addr_is_virtual &&
    !stq_enq_e.bits.uop.exception &&
-   !mem_xcpt_valid && // An AMO that faulted last cycle has its exception bit set only next cycle
+    // All stores wait while mem_xcpt_valid is high. AMOs and SCs that fault get their exception bit
+    // at the end of that cycle and could otherwise enter the queue with the bit still clear.
+   !mem_xcpt_valid &&
    !stq_enq_e.bits.uop.is_fence &&
    (stq_enq_e.bits.committed || stq_enq_e.bits.uop.is_amo)
   )
