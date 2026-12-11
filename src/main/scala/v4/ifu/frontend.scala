@@ -723,8 +723,10 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   f3_fetch_bundle.lhist    := f3_bpd_resp.lhist
   f3_fetch_bundle.bpd_meta := f3_bpd_resp.meta
 
+  // The bpd resp echoes the pc of the f0 request, which is 0 if enable_bpd was clear then
+  val f3_bpd_enabled = RegEnable(RegNext(RegNext(io.cpu.enable_bpd)), f3.io.enq.fire)
   when (f3.io.deq.fire) {
-    assert(f3_bpd_resp.pc === f3_fetch_bundle.pc)
+    assert(f3_bpd_resp.pc === Mux(f3_bpd_enabled, f3_fetch_bundle.pc, 0.U))
   }
 
   f3_fetch_bundle.cfi_idx.valid := f3_redirects.reduce(_||_)
