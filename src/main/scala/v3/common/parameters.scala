@@ -105,6 +105,8 @@ case class BoomCoreParams(
   enableCommitLogPrintf: Boolean = false,
   enableBranchPrintf: Boolean = false,
   enableMemtracePrintf: Boolean = false,
+  // Export the memory operations the LSU commits (what MEMTRACE_PRINTF prints) on the LSU's memtrace port
+  enableMemtracePort: Boolean = false,
 
   // Width of the TraceDoctor oracle trace vector; 0 disables the port
   traceDoctorWidth: Int = 0,
@@ -310,6 +312,7 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   val COMMIT_LOG_PRINTF   = boomParams.enableCommitLogPrintf // dump commit state, for comparision against ISA sim
   val BRANCH_PRINTF       = boomParams.enableBranchPrintf // dump branch predictor results
   val MEMTRACE_PRINTF     = boomParams.enableMemtracePrintf // dump trace of memory accesses to L1D for debugging
+  val enableMemtracePort  = boomParams.enableMemtracePort // export the memory operations the LSU commits
 
   //************************************
   // Other Non/Should-not-be sythesizable modules

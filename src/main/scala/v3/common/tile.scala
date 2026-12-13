@@ -194,14 +194,28 @@ class BoomTile private(
 }
 
 /**
+ * Implemented by a tile's module class to expose the memory operations its LSU commits (LSUIO.memtrace) to
+ * enclosing modules: entry i belongs to slot i of the tile's trace port, in the same cycle.
+ */
+trait CanHaveMemtrace {
+  def memtrace: Option[Vec[MemtraceAccess]]
+}
+
+/**
  * BOOM tile implementation
  *
  * @param outer top level BOOM tile
  */
-class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer) with CanHavePMUEvents {
+class BoomTileModuleImp(outer: BoomTile) extends BaseTileModuleImp(outer) with CanHavePMUEvents with CanHaveMemtrace {
 
   val core = Module(new BoomCore()(outer.p))
   val lsu  = Module(new LSU()(outer.p, outer.dcache.module.edge))
+
+  val memtrace = lsu.io.memtrace.map { accesses =>
+    val tile_memtrace = Wire(chiselTypeOf(accesses)).suggestName("memtrace")
+    tile_memtrace := accesses
+    tile_memtrace
+  }
 
   val ptwPorts         = ListBuffer(lsu.io.ptw, outer.frontend.module.io.ptw, core.io.ptw_tlb)
 

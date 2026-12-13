@@ -159,6 +159,19 @@ class LSUCoreIO(implicit p: Parameters) extends BoomBundle()(p)
   })
 }
 
+/**
+ * One memory operation the LSU commits, as MEMTRACE_PRINTF prints it: what was accessed, without the data.
+ * An AMO is one operation that reads and then writes addr; a store-conditional is reported whether or not it
+ * succeeded. FENCE occupies a store-queue entry but accesses nothing, and is never reported.
+ */
+class MemtraceAccess(implicit p: Parameters) extends BoomBundle()(p)
+{
+  val valid    = Bool()
+  val mem_cmd  = UInt(rocket.M_SZ.W)  // the uop's memory command (M_XRD, M_XWR, M_XLR, M_XSC, M_XA_*)
+  val mem_size = UInt(2.W)            // log2 of the bytes accessed
+  val addr     = UInt(paddrBits.W)    // physical address
+}
+
 class LSUIO(implicit p: Parameters, edge: TLEdgeOut) extends BoomBundle()(p)
 {
   val ptw   = new rocket.TLBPTWIO
@@ -166,6 +179,10 @@ class LSUIO(implicit p: Parameters, edge: TLEdgeOut) extends BoomBundle()(p)
   val dmem  = new LSUDMemIO
 
   val hellacache = Flipped(new freechips.rocketchip.rocket.HellaCacheIO)
+
+  // The memory operation of each commit slot, one cycle after the commit: the cycle in which the core's
+  // trace port reports the same slot's instruction. Present with enableMemtracePort.
+  val memtrace = if (enableMemtracePort) Some(Output(Vec(coreWidth, new MemtraceAccess))) else None
 }
 
 class LDQEntry(implicit p: Parameters) extends BoomBundle()(p)
@@ -1500,6 +1517,36 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         val wbdata = Mux(commit_store, stq(idx).bits.debug_wb_data, ldq(idx).bits.debug_wb_data)
         printf("MT %x %x %x %x %x %x %x\n",
           io.core.tsc_reg, uop.uopc, uop.mem_cmd, uop.mem_size, addr, stdata, wbdata)
+      }
+    }
+
+    // The same entry fields as the MEMTRACE_PRINTF line above, for the instructions the trace port reports
+    // (arch_valids). By commit the entry's address is always the translated one.
+    io.memtrace.foreach { memtrace =>
+      val uop    = Mux(commit_store, stq(idx).bits.uop, ldq(idx).bits.uop)
+      val addr   = Mux(commit_store, stq(idx).bits.addr.bits, ldq(idx).bits.addr.bits)
+      val access = io.core.commit.arch_valids(w) && (commit_load || (commit_store && !uop.is_fence))
+      assert (!(access && Mux(commit_store, stq(idx).bits.addr_is_virtual, ldq(idx).bits.addr_is_virtual)),
+        "[lsu] committing a memory operation whose address was never translated.")
+
+      memtrace(w).valid    := RegNext(access, false.B)
+      memtrace(w).mem_cmd  := RegNext(uop.mem_cmd)
+      memtrace(w).mem_size := RegNext(uop.mem_size)
+      memtrace(w).addr     := RegNext(addr(paddrBits-1,0))
+
+      // A slot reports an operation exactly when its instruction is a load, a store or an atomic, by its
+      // encoding (debug_insts arrive in this later cycle). In the compressed quadrants 0 and 2 these are all
+      // encodings whose funct3 is neither 000 nor 100.
+      val inst       = io.core.commit.debug_insts(w)
+      val compressed = inst(1,0) =/= 3.U
+      val accesses_memory = Mux(compressed,
+        (inst(1,0) === 0.U || inst(1,0) === 2.U) && inst(14,13) =/= 0.U,
+        inst(6,0) === "b0000011".U || inst(6,0) === "b0000111".U ||  // LOAD, LOAD-FP
+        inst(6,0) === "b0100011".U || inst(6,0) === "b0100111".U ||  // STORE, STORE-FP
+        inst(6,0) === "b0101111".U)                                  // AMO, LR, SC
+      when (RegNext(io.core.commit.arch_valids(w), false.B)) {
+        assert (memtrace(w).valid === accesses_memory,
+          "[lsu] the memtrace port and the committed instruction disagree on a memory operation.")
       }
     }
 

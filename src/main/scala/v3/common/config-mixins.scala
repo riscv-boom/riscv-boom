@@ -34,6 +34,24 @@ class WithPMUEvents extends Config((site, here, up) => {
   }
 })
 
+/** Export the memory operations each BOOM tile's LSU commits (LSUIO.memtrace). */
+class WithMemtracePort extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem)) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
+      core = tp.tileParams.core.copy(enableMemtracePort = true)))
+    case other => other
+  }
+})
+
+/** Print the memory operations each BOOM tile's LSU commits (MEMTRACE_PRINTF), the input of util/memtracer. */
+class WithMemtracePrintf extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem)) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(
+      core = tp.tileParams.core.copy(enableMemtracePrintf = true)))
+    case other => other
+  }
+})
+
 /** Add a tile PMU to every BOOM tile (separate from the CSR HPM counters).
   * Tile i's registers are at baseAddress + i * 0x1000.
   */
