@@ -113,10 +113,11 @@ class FDivSqrtUnit(implicit p: Parameters)
     s2d.io.in := x
     s2d.io.roundingMode := 0.U
     s2d.io.detectTininess := DontCare
-    s2d.io.out
+    (s2d.io.out, s2d.io.exceptionFlags)
   }
-  val in1_upconvert = upconvert(unbox(io.req.bits.rs1_data, false.B, Some(tile.FType.S)))
-  val in2_upconvert = upconvert(unbox(io.req.bits.rs2_data, false.B, Some(tile.FType.S)))
+  val (in1_upconvert, in1_upconvert_flags) = upconvert(unbox(io.req.bits.rs1_data, false.B, Some(tile.FType.S)))
+  val (in2_upconvert, in2_upconvert_flags) = upconvert(unbox(io.req.bits.rs2_data, false.B, Some(tile.FType.S)))
+  val r_buffer_upconvert_flags = Reg(UInt(tile.FPConstants.FLAGS_SZ.W))
 
   when (io.req.valid && !IsKilledByBranch(io.brupdate, io.req.bits.uop) && !io.req.bits.kill) {
     r_buffer_val := true.B
@@ -129,9 +130,11 @@ class FDivSqrtUnit(implicit p: Parameters)
     val tag = fdiv_decoder.io.sigs.typeTagIn
     r_buffer_fin.in1 := unbox(io.req.bits.rs1_data, tag, Some(tile.FType.D))
     r_buffer_fin.in2 := unbox(io.req.bits.rs2_data, tag, Some(tile.FType.D))
+    r_buffer_upconvert_flags := 0.U
     when (tag === S) {
       r_buffer_fin.in1 := in1_upconvert
       r_buffer_fin.in2 := in2_upconvert
+      r_buffer_upconvert_flags := in1_upconvert_flags | Mux(fdiv_decoder.io.sigs.div, in2_upconvert_flags, 0.U)
     }
   }
 
@@ -146,6 +149,7 @@ class FDivSqrtUnit(implicit p: Parameters)
   val r_divsqrt_killed = Reg(Bool())           // has inflight uop been killed?
   val r_divsqrt_fin = Reg(new tile.FPInput)
   val r_divsqrt_uop = Reg(new MicroOp)
+  val r_divsqrt_upconvert_flags = Reg(UInt(tile.FPConstants.FLAGS_SZ.W))
 
   // Need to buffer output until RF writeport is available.
   val output_buffer_available = Wire(Bool())
@@ -174,6 +178,7 @@ class FDivSqrtUnit(implicit p: Parameters)
     r_divsqrt_val := true.B
     r_divsqrt_fin := r_buffer_fin
     r_divsqrt_uop := r_buffer_req.uop
+    r_divsqrt_upconvert_flags := r_buffer_upconvert_flags
     r_divsqrt_killed := IsKilledByBranch(io.brupdate, r_buffer_req.uop) || io.req.bits.kill
     r_divsqrt_uop.br_mask := GetNewBrMask(io.brupdate, r_buffer_req.uop)
   }
@@ -200,7 +205,7 @@ class FDivSqrtUnit(implicit p: Parameters)
     r_out_uop := r_divsqrt_uop
     r_out_uop.br_mask := GetNewBrMask(io.brupdate, r_divsqrt_uop)
     r_out_wdata_double := sanitizeNaN(divsqrt.io.out, tile.FType.D)
-    r_out_flags_double := divsqrt.io.exceptionFlags
+    r_out_flags_double := divsqrt.io.exceptionFlags | r_divsqrt_upconvert_flags
 
     assert (r_divsqrt_val, "[fdiv] a response is being generated for no request.")
   }
