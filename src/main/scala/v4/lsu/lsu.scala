@@ -1248,8 +1248,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
           when ((l_executed || l_succeeded) &&
                 !s1_executing_loads(i) && // If the load is proceeding in parallel we don't need to kill it
                 l_observed) {        // Its only a ordering failure if the cache line was observed between the younger load and us
-            // We had no physical address when the younger load searched, which let it execute before us.
-            // Our unsafe bit in the ROB keeps the PNR from passing the younger load: replay it.
+            // Replay the younger overlapping load because it executed and its cache line was observed.
             ldq_order_fail(i) := true.B
             failed_load := true.B
           }
