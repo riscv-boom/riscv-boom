@@ -33,6 +33,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
     val u = Bool()
     val g = Bool()
     val ae = Bool()
+    val pf = Bool()
     val sw = Bool()
     val sx = Bool()
     val sr = Bool()
@@ -189,6 +190,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
     newEntry.u := pte.u
     newEntry.g := pte.g && pte.v
     newEntry.ae := io.ptw.resp.bits.ae_final
+    newEntry.pf := io.ptw.resp.bits.pf
     newEntry.sr := pte.sr()
     newEntry.sw := pte.sw()
     newEntry.sx := pte.sx()
@@ -219,6 +221,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val normal_entries = widthMap(w => VecInit(ordinary_entries.map(_.getData(vpn(w)))))
   val nPhysicalEntries = 1 + special_entry.size
   val ptw_ae_array = widthMap(w => Cat(false.B, entries(w).map(_.ae).asUInt))
+  val ptw_pf_array = widthMap(w => Cat(false.B, entries(w).map(_.pf).asUInt))
   val priv_rw_ok   = widthMap(w => Mux(!priv_s || io.ptw.status.sum, entries(w).map(_.u).asUInt, 0.U) | Mux(priv_s, ~entries(w).map(_.u).asUInt, 0.U))
   val priv_x_ok    = widthMap(w => Mux(priv_s, ~entries(w).map(_.u).asUInt, entries(w).map(_.u).asUInt))
   val r_array      = widthMap(w => Cat(true.B, priv_rw_ok(w) & (entries(w).map(_.sr).asUInt | Mux(io.ptw.status.mxr, entries(w).map(_.sx).asUInt, 0.U))))
@@ -271,8 +274,8 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
     Mux(cmd_lrsc(w)          , ~0.U(pal_array(w).getWidth.W), 0.U))
   val ma_ld_array = widthMap(w => Mux(misaligned(w) && cmd_read(w) , ~eff_array(w), 0.U))
   val ma_st_array = widthMap(w => Mux(misaligned(w) && cmd_write(w), ~eff_array(w), 0.U))
-  val pf_ld_array = widthMap(w => Mux(cmd_read(w)       , ~(r_array(w) | ptw_ae_array(w)), 0.U))
-  val pf_st_array = widthMap(w => Mux(cmd_write_perms(w), ~(w_array(w) | ptw_ae_array(w)), 0.U))
+  val pf_ld_array = widthMap(w => Mux(cmd_read(w)       , ~(r_array(w) | ptw_ae_array(w)) | ptw_pf_array(w), 0.U))
+  val pf_st_array = widthMap(w => Mux(cmd_write_perms(w), ~(w_array(w) | ptw_ae_array(w)) | ptw_pf_array(w), 0.U))
   val pf_inst_array = widthMap(w => ~(x_array(w) | ptw_ae_array(w)))
 
   val tlb_hit = widthMap(w => real_hits(w).orR)
