@@ -1414,7 +1414,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     // Wakeups may repeatedly find a st->ld addr conflict and fail to forward,
     // repeated wakeups may block the store from ever committing
     // Disallow load wakeups 1 cycle after this happens to allow the stores to drain
-    when (RegNext(ldst_addr_matches(0) =/= 0.U) && !wb_ldst_forward_valid(0)) {
+    when (RegNext(do_ld_search(0) && ldst_addr_matches(0) =/= 0.U) && !wb_ldst_forward_valid(0)) {
       block_load_wakeup := true.B
     }
 
