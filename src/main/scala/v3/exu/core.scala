@@ -1094,8 +1094,12 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       Causes.store_page_fault.U,
       Causes.fetch_page_fault.U)
 
+  // Fetch faults take tval from the FTQ entry of the faulting instruction, as csr.io.pc does
+  val fetch_xcpt_tval = (boom.v3.util.AlignPCToBoundary(io.ifu.get_pc(0).com_pc, icBlockBytes)
+                        + RegNext(rob.io.com_xcpt.bits.pc_lob))
   csr.io.tval := Mux(tval_valid,
-    RegNext(encodeVirtualAddress(rob.io.com_xcpt.bits.badvaddr, rob.io.com_xcpt.bits.badvaddr)), 0.U)
+    Mux(csr.io.cause.isOneOf(Causes.fetch_access.U, Causes.fetch_page_fault.U), fetch_xcpt_tval,
+      RegNext(encodeVirtualAddress(rob.io.com_xcpt.bits.badvaddr, rob.io.com_xcpt.bits.badvaddr))), 0.U)
 
   // TODO move this function to some central location (since this is used elsewhere).
   def encodeVirtualAddress(a0: UInt, ea: UInt) =
