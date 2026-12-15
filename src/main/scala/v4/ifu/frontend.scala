@@ -838,19 +838,26 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     Mux(f4.io.enq.valid, f4.io.enq.bits.shadowable_mask.asUInt, 0.U) |
     ~f4.io.deq.bits.sfb_masks(i)(2*fetchWidth-1,fetchWidth)
   })
+  // Slots that start 32-bit instructions. Instructions that cross banks
+  // start in the last slots of the banks.
+  def sfbLongs(b: FetchBundle) = VecInit((0 until fetchWidth) map { i =>
+    val (bk, w) = (i / bankWidth, i % bankWidth)
+    if (w == bankWidth - 1) { if (bk == nBanks - 1) b.end_half.valid else b.edge_inst(bk + 1) }
+    else b.mask(i) && !isRVC(b.insts(i)) && (if (w == 0) !b.edge_inst(bk) else true.B)
+  }).asUInt
+  val f4_sfb_longs = Cat(Mux(f4.io.enq.valid, sfbLongs(f4.io.enq.bits), 0.U), sfbLongs(f4.io.deq.bits))
+  // Do not predicate shadows that end inside 32-bit instructions:
+  // their branch targets are then upper halves of these instructions
+  val f4_sfb_split = VecInit((0 until fetchWidth) map { i =>
+    val sh = f4.io.deq.bits.sfb_masks(i)
+    (sh & f4_sfb_longs & ~(sh >> 1)).orR
+  })
   val f4_sfbs = VecInit((0 until fetchWidth) map { i =>
-    enableSFBOpt.B &&
+    enableSFBOpt.B && !f4_sfb_split(i) &&
     ((~f4_shadowable_masks(i) === 0.U) &&
      (~f3_shadowable_masks(i) === 0.U) &&
      f4.io.deq.bits.sfbs(i) &&
-     !(f4.io.deq.bits.cfi_idx.valid && f4.io.deq.bits.cfi_idx.bits === i.U) &&
-      Mux(f4.io.deq.bits.sfb_dests(i) === 0.U,
-        !f3.io.deq.bits.end_half.valid,
-      Mux(f4.io.deq.bits.sfb_dests(i) === fetchBytes.U,
-        !f4.io.deq.bits.end_half.valid,
-        true.B)
-      )
-
+     !(f4.io.deq.bits.cfi_idx.valid && f4.io.deq.bits.cfi_idx.bits === i.U)
      )
   })
   val f4_sfb_valid = f4_sfbs.reduce(_||_) && f4.io.deq.valid
