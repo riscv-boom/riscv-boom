@@ -516,6 +516,7 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     decode_units(w).io.enq.uop         := dec_fbundle.uops(w).bits
     decode_units(w).io.status          := csr.io.status
     decode_units(w).io.csr_decode      <> csr.io.decode(w)
+    decode_units(w).io.fcsr_rm         := csr.io.fcsr_rm
     decode_units(w).io.interrupt       := csr.io.interrupt
     decode_units(w).io.interrupt_cause := csr.io.interrupt_cause
 
