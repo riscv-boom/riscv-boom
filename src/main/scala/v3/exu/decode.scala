@@ -9,6 +9,7 @@ import chisel3._
 import chisel3.util._
 
 import org.chipsalliance.cde.config.Parameters
+import freechips.rocketchip.tile.FPConstants
 import freechips.rocketchip.rocket.Instructions._
 import freechips.rocketchip.rocket.Instructions32
 import freechips.rocketchip.rocket.CustomInstructions._
@@ -464,6 +465,7 @@ class DecodeUnitIo(implicit p: Parameters) extends BoomBundle
   // from CSRFile
   val status = Input(new freechips.rocketchip.rocket.MStatus())
   val csr_decode = Flipped(new freechips.rocketchip.rocket.CSRDecodeIO)
+  val fcsr_rm = Input(UInt(FPConstants.RM_SZ.W))
   val interrupt = Input(Bool())
   val interrupt_cause = Input(UInt(xLen.W))
 }
@@ -499,8 +501,9 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
   val cs_legal = cs.legal
 //   dontTouch(cs_legal)
 
+  val illegal_rm = inst(14,12).isOneOf(5.U,6.U) || (inst(14,12) === 7.U && io.fcsr_rm >= 5.U)
   val id_illegal_insn = !cs_legal ||
-    cs.fp_val && io.csr_decode.fp_illegal || // TODO check for illegal rm mode: (io.fpu.illegal_rm)
+    cs.fp_val && (io.csr_decode.fp_illegal || illegal_rm) ||
     cs.rocc && io.csr_decode.rocc_illegal ||
     cs.is_amo && !io.status.isa('a'-'a')  ||
     (cs.fp_val && !cs.fp_single) && !io.status.isa('d'-'a') ||
