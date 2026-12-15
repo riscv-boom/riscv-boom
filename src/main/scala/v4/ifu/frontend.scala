@@ -222,6 +222,7 @@ class FetchBundle(implicit p: Parameters) extends BoomBundle
 
   val xcpt_pf_if    = Bool() // I-TLB miss (instruction fetch fault).
   val xcpt_ae_if    = Bool() // Access exception.
+  val ae_if_oh      = Vec(fetchWidth, Bool()) // Access exception on this instruction only.
 
   val bp_debug_if_oh= Vec(fetchWidth, Bool())
   val bp_xcpt_if_oh = Vec(fetchWidth, Bool())
@@ -373,7 +374,10 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   tlb.io.req.bits.cmd   := DontCare
   tlb.io.req.bits.vaddr := s1_vpc
   tlb.io.req.bits.passthrough := false.B
-  tlb.io.req.bits.size  := log2Ceil(coreInstBytes * fetchWidth).U
+  // PMP regions are 4-byte aligned. The TLB checks the 4-byte chunk that holds
+  // the PC. F2 checks the other chunks of the fetch packet.
+  val pmpChunkBytes = 4
+  tlb.io.req.bits.size  := log2Ceil(pmpChunkBytes).U
   tlb.io.req.bits.prv   := io.ptw.status.prv
   tlb.io.req.bits.v     := io.ptw.status.v
   tlb.io.sfence         := RegNext(io.cpu.sfence)
@@ -445,6 +449,19 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   icache.io.s2_kill := s2_xcpt
   icache.io.s2_prefetch := false.B
 
+  // Per-chunk PMP checks: PMP boundaries inside the fetch packet fault only
+  // the instructions that overlap denied bytes.
+  val f2_chunk_ae = (0 until fetchBytes / pmpChunkBytes) map { c =>
+    val pmp = Module(new PMPChecker(log2Ceil(pmpChunkBytes)))
+    pmp.io.addr := bankAlign(s2_ppc) + (c * pmpChunkBytes).U
+    pmp.io.size := log2Ceil(pmpChunkBytes).U
+    pmp.io.pmp  := io.ptw.pmp
+    pmp.io.prv  := Cat(io.ptw.status.debug, io.ptw.status.prv) // as in the TLB
+    !pmp.io.x
+  }
+  val f2_pmp_ae = VecInit((0 until fetchWidth) map { i => f2_chunk_ae(i * coreInstBytes / pmpChunkBytes) }).asUInt
+  val f2_data = icache.io.resp.bits.data & ~FillInterleaved(coreInstBits, f2_pmp_ae)
+
   val f2_bpd_resp = bpd.io.resp.f2
   val f2_fetch_mask = fetchMask(s2_vpc)
   val f2_redirects = (0 until fetchWidth) map { i =>
@@ -499,7 +516,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   for (b <- 0 until nBanks) {
     f2_fetch_bundle.bpd_meta(b) := 0.U(1.W)
 
-    val bank_data  = icache.io.resp.bits.data((b+1)*bankWidth*16-1, b*bankWidth*16)
+    val bank_data  = f2_data((b+1)*bankWidth*16-1, b*bankWidth*16)
     for (w <- 0 until bankWidth) {
       val i = (b * bankWidth) + w
       val valid = Wire(Bool())
@@ -539,6 +556,12 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
         f2_fetch_bundle.exp_insts(i) := ExpandRVC(inst)
         valid := !(f2_inst_mask(i-1) && !isRVC(f2_fetch_bundle.insts(i-1)))
       }
+
+      // Fault instructions with parcels that PMP denies. Lower halves of edge
+      // instructions share their PMP chunk with older instructions or the PC.
+      f2_fetch_bundle.ae_if_oh(i) := f2_pmp_ae(i) || (if (w == bankWidth - 1) false.B else
+        usingCompressed.B && !isRVC(f2_fetch_bundle.insts(i)) && !(if (w == 0) bank_prev_is_half else false.B) &&
+        f2_pmp_ae(i+1))
     }
     last_inst = f2_fetch_bundle.insts((b+1)*bankWidth-1)(15,0)
     bank_prev_is_half = Mux(f2_bank_mask(b),
@@ -637,6 +660,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   f3_fetch_bundle.shadowed_mask := f3_shadowed_mask
 
   var redirect_found = false.B
+  var ae_found = false.B
   for (b <- 0 until nBanks) {
     for (w <- 0 until bankWidth) {
       val i = (b * bankWidth) + w
@@ -653,10 +677,16 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
       val bpd_decoder = Module(new BranchDecode)
       bpd_decoder.io.inst := f3_fetch_bundle.exp_insts(i)
       bpd_decoder.io.pc   := pc
-      val brsigs = bpd_decoder.io.out
+      val brsigs = WireInit(bpd_decoder.io.out)
+      val ae = f3_fetch_bundle.ae_if_oh(i)
+      when (ae) {
+        brsigs.cfi_type := CFI_X
+        brsigs.sfb_offset.valid := false.B
+        brsigs.shadowable := false.B
+      }
 
       f3_is_rvc(i) := isRVC(f3_fetch_bundle.insts(i))
-      f3_mask  (i) := f3.io.deq.valid && f3.io.deq.bits.mask(i) && !redirect_found
+      f3_mask  (i) := f3.io.deq.valid && f3.io.deq.bits.mask(i) && !redirect_found && !ae_found
       f3_targs (i) := Mux(brsigs.cfi_type === CFI_JALR,
         f3_bpd_resp.preds(i).predicted_pc.bits,
         brsigs.target)
@@ -712,6 +742,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
       f3_fetch_bundle.bp_xcpt_if_oh (i) := bpu.io.xcpt_if
 
       redirect_found = redirect_found || f3_redirects(i)
+      ae_found = ae_found || (f3_mask(i) && ae)
     }
   }
 
