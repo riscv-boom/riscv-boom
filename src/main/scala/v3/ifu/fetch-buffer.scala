@@ -116,7 +116,7 @@ class FetchBuffer(implicit p: Parameters) extends BoomModule
       in_uops(i).taken          := io.enq.bits.cfi_idx.bits === i.U && io.enq.bits.cfi_idx.valid
 
       in_uops(i).xcpt_pf_if     := io.enq.bits.xcpt_pf_if
-      in_uops(i).xcpt_ae_if     := io.enq.bits.xcpt_ae_if
+      in_uops(i).xcpt_ae_if     := io.enq.bits.xcpt_ae_if || io.enq.bits.ae_if_oh(i)
       in_uops(i).bp_debug_if    := io.enq.bits.bp_debug_if_oh(i)
       in_uops(i).bp_xcpt_if     := io.enq.bits.bp_xcpt_if_oh(i)
 
