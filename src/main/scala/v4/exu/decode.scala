@@ -713,7 +713,8 @@ class BranchDecode(implicit p: Parameters) extends BoomModule
 
   val br_offset = Cat(io.inst(7), io.inst(30,25), io.inst(11,8), 0.U(1.W))
   // Is a sfb if it points forwards (offset is positive)
-  io.out.sfb_offset.valid := cs_is_br && !io.inst(31) && br_offset =/= 0.U && (br_offset >> log2Ceil(icBlockBytes)) === 0.U
+  // Branches with offset 2 have empty shadows or target their own upper halves
+  io.out.sfb_offset.valid := cs_is_br && !io.inst(31) && br_offset > 2.U && (br_offset >> log2Ceil(icBlockBytes)) === 0.U
   io.out.sfb_offset.bits  := br_offset
   io.out.shadowable := cs_is_shadowable && (
     !cs_has_rs2 ||
