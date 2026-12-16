@@ -537,10 +537,12 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
     (icache.io.resp.valid || ((s2_tlb_resp.ae.inst || s2_tlb_resp.pf.inst) && !s2_tlb_miss))
   )
   f3.io.enq.bits.pc := s2_vpc
-  f3.io.enq.bits.data  := Mux(s2_xcpt, 0.U, icache.io.resp.bits.data)
+  val s2_icache_ae = icache.io.resp.valid && icache.io.resp.bits.ae && !s2_tlb_resp.pf.inst
+  f3.io.enq.bits.data  := Mux(s2_xcpt || s2_icache_ae, 0.U, icache.io.resp.bits.data)
   f3.io.enq.bits.ghist := s2_ghist
   f3.io.enq.bits.mask := fetchMask(s2_vpc)
   f3.io.enq.bits.xcpt := s2_tlb_resp
+  f3.io.enq.bits.xcpt.ae.inst := s2_tlb_resp.ae.inst || s2_icache_ae
   f3.io.enq.bits.fsrc := s2_fsrc
   f3.io.enq.bits.tsrc := s2_tsrc
 

@@ -150,8 +150,13 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
   }
 
   val vb_array = RegInit(0.U((nSets*nWays).W))
+  val eb_array = RegInit(0.U((nSets*nWays).W))
+  val refill_error = RegInit(false.B)
+  val refill_beat_error = refill_error || tl_out.d.bits.denied || tl_out.d.bits.corrupt
   when (refill_one_beat) {
     vb_array := vb_array.bitSet(Cat(repl_way, refill_idx), refill_done && !invalidated)
+    eb_array := eb_array.bitSet(Cat(repl_way, refill_idx), refill_beat_error)
+    refill_error := refill_beat_error && !d_done
   }
 
   when (io.invalidate) {
@@ -162,10 +167,12 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
   val s2_dout   = Wire(Vec(nWays, UInt(wordBits.W)))
   val s1_bankid = Wire(Bool())
 
+  val s1_tag_err = Wire(Vec(nWays, Bool()))
   for (i <- 0 until nWays) {
     val s1_idx = io.s1_paddr(untagBits-1,blockOffBits)
     val s1_tag = io.s1_paddr(tagBits+untagBits-1,untagBits)
     val s1_vb = vb_array(Cat(i.U, s1_idx))
+    s1_tag_err(i) := eb_array(Cat(i.U, s1_idx))
     val tag = tag_rdata(i)
     s1_tag_hit(i) := s1_vb && tag === s1_tag
   }
@@ -289,7 +296,7 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
     }
 
   io.resp.bits.data := s2_data
-  io.resp.bits.ae := DontCare
+  io.resp.bits.ae := RegNext((s1_tag_hit.asUInt & s1_tag_err.asUInt).orR)
   io.resp.bits.replay := DontCare
   io.resp.valid := s2_valid && s2_hit
 

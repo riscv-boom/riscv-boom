@@ -482,7 +482,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   f2_fetch_bundle.next_pc    := Mux(f2_do_redirect, PriorityMux(f2_redirects, f2_targs), f2_next_fetch)
   f2_fetch_bundle.next_fetch := f2_next_fetch
   f2_fetch_bundle.xcpt_pf_if := s2_tlb_resp.pf.inst
-  f2_fetch_bundle.xcpt_ae_if := s2_tlb_resp.ae.inst
+  f2_fetch_bundle.xcpt_ae_if := s2_tlb_resp.ae.inst || (icache.io.resp.valid && icache.io.resp.bits.ae && !s2_tlb_resp.pf.inst)
   f2_fetch_bundle.fsrc       := s2_fsrc
   f2_fetch_bundle.tsrc       := s2_tsrc
   f2_fetch_bundle.ghist      := s2_ghist
