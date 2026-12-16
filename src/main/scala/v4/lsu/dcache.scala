@@ -709,7 +709,7 @@ class BoomNonBlockingDCacheModule(outer: BoomNonBlockingDCache) extends LazyModu
       lrsc_count := (lrscCycles - 1).U
       lrsc_addr := s2_req(0).addr >> blockOffBits
     }
-    when (lrsc_count > 0.U) {
+    when (lrsc_count > 0.U && !(s2_type === t_lsu && s2_req(0).is_hella)) {
       lrsc_count := 0.U
     }
   }
