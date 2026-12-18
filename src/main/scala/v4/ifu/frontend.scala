@@ -916,14 +916,18 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   val f4_correct_f2_ghist = s2_ghist =/= f4_decoded_ghist && enableGHistStallRepair.B
   val f4_correct_f3_ghist = f3.io.deq.bits.ghist =/= f4_decoded_ghist && enableGHistStallRepair.B
 
+  // Packets that follow taken CFIs must not start with pending halves
+  val f4_stale_half = f4.io.deq.bits.cfi_idx.valid &&
+    Mux(f3.io.deq.valid, f3.io.deq.bits.edge_inst(0), f2_prev_is_half)
   when (f4.io.deq.valid) {
-    when (f3.io.deq.valid && f3.io.deq.bits.pc === f4_decoded_target && !f4_correct_f3_ghist) {
+    when (f3.io.deq.valid && f3.io.deq.bits.pc === f4_decoded_target && !f4_correct_f3_ghist && !f4_stale_half) {
       f4.io.enq.bits.ghist := f4_decoded_ghist
-    } .elsewhen (!f3.io.deq.valid && s2_valid && s2_vpc === f4_decoded_target && !f4_correct_f2_ghist) {
+    } .elsewhen (!f3.io.deq.valid && s2_valid && s2_vpc === f4_decoded_target && !f4_correct_f2_ghist && !f4_stale_half) {
       f3.io.enq.bits.ghist := f4_decoded_ghist
-    } .elsewhen (!f3.io.deq.valid && !s2_valid && s1_vpc === f4_decoded_target && !f4_correct_f1_ghist) {
+    } .elsewhen (!f3.io.deq.valid && !s2_valid && s1_vpc === f4_decoded_target && !f4_correct_f1_ghist && !f4_stale_half) {
       s2_ghist := f4_decoded_ghist
-    } .elsewhen (( f3.io.deq.valid && (f3.io.deq.bits.pc =/= f4_decoded_target || f4_correct_f3_ghist)) ||
+    } .elsewhen (f4_stale_half ||
+                 ( f3.io.deq.valid && (f3.io.deq.bits.pc =/= f4_decoded_target || f4_correct_f3_ghist)) ||
                  (!f3.io.deq.valid &&  s2_valid && (s2_vpc =/= f4_decoded_target || f4_correct_f2_ghist)) ||
                  (!f3.io.deq.valid && !s2_valid &&  s1_valid && (s1_vpc =/= f4_decoded_target || f4_correct_f1_ghist)) ||
                  (!f3.io.deq.valid && !s2_valid && !s1_valid)) {
