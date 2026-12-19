@@ -683,7 +683,9 @@ class Rob(
       // if no exception yet, dispatch exception wins
       r_xcpt_val      := true.B
       next_xcpt_uop   := io.enq_uops(idx)
-      r_xcpt_badvaddr := AlignPCToBoundary(io.xcpt_fetch_pc, icBlockBytes) | io.enq_uops(idx).pc_lob
+      // The fetch pc of an edge instruction names its second half: a breakpoint reports the instruction address
+      r_xcpt_badvaddr := (AlignPCToBoundary(io.xcpt_fetch_pc, icBlockBytes) | io.enq_uops(idx).pc_lob) -
+        Mux(io.enq_uops(idx).edge_inst && io.enq_uops(idx).exc_cause === freechips.rocketchip.rocket.Causes.breakpoint.U, 2.U, 0.U)
 
     }
   }
