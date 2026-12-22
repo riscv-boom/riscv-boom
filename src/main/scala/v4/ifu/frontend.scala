@@ -850,7 +850,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   // their branch targets are then upper halves of these instructions
   val f4_sfb_split = VecInit((0 until fetchWidth) map { i =>
     val sh = f4.io.deq.bits.sfb_masks(i)
-    (sh & f4_sfb_longs & ~(sh >> 1)).orR
+    (sh & f4_sfb_longs & ~(sh >> 1).pad(2*fetchWidth)).orR
   })
   val f4_sfbs = VecInit((0 until fetchWidth) map { i =>
     enableSFBOpt.B && !f4_sfb_split(i) &&
