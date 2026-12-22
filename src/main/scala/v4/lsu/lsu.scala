@@ -484,7 +484,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
   // Prioritize emptying the store queue when it is almost full
   val stq_tail_plus   = WrapAddWCarryWidth(stq_tail, (2*coreWidth).U, 2*numStqEntries, (1+stqAddrSz))
-  val stq_almost_full = SafeRegNext(IsOlderLSU(stq_head, stq_tail_plus, stq_tail))
+  val stq_almost_full = SafeRegNext(!IdxAgeYt(stq_tail_plus, stq_head) && IdxAgeYt(stq_tail, stq_head))
 
   // The store at the commit head needs the DCache to appear ordered
   // Delay firing load wakeups and retries now
@@ -1548,7 +1548,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         ldq_executed(io.dmem.nack(w).bits.uop.ldq_idx) := false.B
       } .otherwise {
         assert(io.dmem.nack(w).bits.uop.uses_stq)
-        when (IsOlderLSU(io.dmem.nack(w).bits.uop.stq_idx, stq_execute_head, stq_head)) {
+        when (IdxAgeOt(io.dmem.nack(w).bits.uop.stq_idx, stq_execute_head)) {
           stq_execute_queue_flush := true.B
           stq_execute_head := io.dmem.nack(w).bits.uop.stq_idx
         }
@@ -2125,7 +2125,7 @@ object IdxAgeYe{
 
 object IdxAgeOt{
   def apply(age1: UInt, age2: UInt) : Bool = {
-    IdxAgeYoungerThan(age2, age1)
+    !IdxAgeYoungerThan(age1, age2) && (age1 =/= age2)
   }
 }
 
