@@ -487,7 +487,7 @@ class BranchKillableQueue[T <: boom.v4.common.HasBoomUOP](gen: T, entries: Int, 
     val flush   = Input(Bool())
 
     val empty   = Output(Bool())
-    val count   = Output(UInt(log2Ceil(entries).W))
+    val count   = Output(UInt(log2Ceil(entries+1).W))
   })
 
   if (fastDeq && entries > 1) {
