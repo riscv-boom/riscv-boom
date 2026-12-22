@@ -1918,7 +1918,8 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       hella_state := h_ready
     }
     for (w <- 0 until lsuWidth) {
-      when (io.dmem.resp(w).valid && io.dmem.resp(w).bits.is_hella) {
+      when ((io.dmem.resp(w).valid && io.dmem.resp(w).bits.is_hella) ||
+            (io.dmem.nack(w).valid && io.dmem.nack(w).bits.is_hella)) {
         hella_state := h_ready
       }
     }
