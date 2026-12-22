@@ -2107,7 +2107,7 @@ object IdxAgeEq{
     val age2_overflow : UInt = GetLSQIdxCarry(age2)
     val age1_age      : UInt = GetRealLSQIdx(age1)
     val age2_age      : UInt = GetRealLSQIdx(age2)
-    age1_age === age2_age
+    age1_overflow === age2_overflow && age1_age === age2_age
   }
 }
 
