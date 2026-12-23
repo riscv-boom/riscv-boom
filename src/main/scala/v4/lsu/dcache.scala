@@ -713,6 +713,14 @@ class BoomNonBlockingDCacheModule(outer: BoomNonBlockingDCache) extends LazyModu
       lrsc_count := 0.U
     }
   }
+  // Loads that are retried or woken up use the last pipe, so an LR can also hit there
+  for (w <- 1 until lsuWidth) {
+    when (s2_valid(w) && s2_type === t_lsu && s2_hit(w) && !s2_nack(w) &&
+          s2_req(w).uop.mem_cmd === M_XLR) {
+      lrsc_count := (lrscCycles - 1).U
+      lrsc_addr  := s2_req(w).addr >> blockOffBits
+    }
+  }
   for (w <- 0 until lsuWidth) {
     when (s2_valid(w)                            &&
       s2_type === t_lsu                          &&
