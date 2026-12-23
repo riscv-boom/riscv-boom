@@ -326,8 +326,19 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
 
   if (usingVM) {
     val sfence = io.sfence.valid
+
+    // After a refill, start no new walk until a request has looked up the refilled page. Otherwise the refills of
+    // other missing requests can evict the entry before the request that needed it retries, again and again.
+    // The request may have been killed, so give up after 32 cycles.
+    val refill_wait = RegInit(0.U(6.W))
+    when (refill_wait =/= 0.U) { refill_wait := refill_wait - 1.U }
+    when (io.ptw.resp.valid && state === s_wait) { refill_wait := 32.U }
+    .elsewhen (sfence || widthMap(w => io.req(w).valid && vm_enabled(w) && vpn(w) === r_refill_tag).reduce(_||_)) {
+      refill_wait := 0.U
+    }
+
     for (w <- 0 until lsuWidth) {
-      when (io.req(w).fire && tlb_miss(w) && state === s_ready) {
+      when (io.req(w).fire && tlb_miss(w) && state === s_ready && refill_wait === 0.U) {
         state := s_request
         r_refill_tag := vpn(w)
 
