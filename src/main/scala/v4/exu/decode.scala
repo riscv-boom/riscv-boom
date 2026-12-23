@@ -470,7 +470,7 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
     (x.map(_._1).reduce(_||_), PriorityMux(x))
 
   val (xcpt_valid, xcpt_cause) = checkExceptions(List(
-    (io.interrupt && !io.enq.uop.is_sfb, io.interrupt_cause),  // Disallow interrupts while we are handling a SFB
+    (io.interrupt && !uop.is_sfb_shadow, io.interrupt_cause),  // Disallow interrupts in the shadow of a SFB
     (uop.bp_debug_if,                    (CSR.debugTriggerCause).U),
     (uop.bp_xcpt_if,                     (Causes.breakpoint).U),
     (uop.xcpt_pf_if,                     (Causes.fetch_page_fault).U),
