@@ -591,7 +591,9 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
   val xcpt_idx = PriorityEncoder(dec_xcpts)
   xcpt_pc_req.valid    := dec_xcpts.reduce(_||_)
   xcpt_pc_req.bits     := dec_uops(xcpt_idx).ftq_idx
-  rob.io.xcpt_fetch_pc := io.ifu.rrd_ftq_resps(0).pc
+  val xcpt_pc_valid     = RegNext((dec_fire zip dec_xcpts).map { case (f, x) => f && x }.reduce(_||_))
+  rob.io.xcpt_fetch_pc := Mux(xcpt_pc_valid, io.ifu.rrd_ftq_resps(0).pc,
+                              RegEnable(io.ifu.rrd_ftq_resps(0).pc, xcpt_pc_valid))
 
   flush_pc_req.valid   := rob.io.flush.valid
   flush_pc_req.bits    := rob.io.flush.bits.ftq_idx
