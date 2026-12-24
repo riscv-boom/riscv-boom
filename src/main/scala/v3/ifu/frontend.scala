@@ -337,7 +337,12 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
 
   val icache = outer.icache.module
   icache.io.invalidate := io.cpu.flush_icache
-  val tlb = Module(new TLB(true, log2Ceil(fetchBytes), TLBConfig(nTLBSets, nTLBWays)))
+  // PMP regions are 4-byte aligned. The TLB checks the 4-byte chunk that holds
+  // the PC. F2 checks the other chunks of the fetch packet. The TLB is also built
+  // for 4-byte requests: PMPChecker faults some requests next to region boundaries
+  // when they are smaller than its maximum size and that maximum exceeds 8 bytes.
+  val pmpChunkBytes = 4
+  val tlb = Module(new TLB(true, log2Ceil(pmpChunkBytes), TLBConfig(nTLBSets, nTLBWays)))
   io.ptw <> tlb.io.ptw
   io.cpu.perf.tlbMiss := io.ptw.req.fire
   io.cpu.perf.acquire := icache.io.perf.acquire
@@ -360,7 +365,7 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   val s0_valid     = WireInit(false.B)
   val s0_is_replay = WireInit(false.B)
   val s0_is_sfence = WireInit(false.B)
-  val s0_replay_resp = Wire(new TLBResp(log2Ceil(fetchBytes)))
+  val s0_replay_resp = Wire(new TLBResp(log2Ceil(pmpChunkBytes)))
   val s0_replay_bpd_resp = Wire(new BranchPredictionBundle)
   val s0_replay_ppc  = Wire(UInt())
   val s0_s1_use_f3_bpd_resp = WireInit(false.B)
@@ -397,9 +402,6 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   tlb.io.req.bits.cmd   := DontCare
   tlb.io.req.bits.vaddr := s1_vpc
   tlb.io.req.bits.passthrough := false.B
-  // PMP regions are 4-byte aligned. The TLB checks the 4-byte chunk that holds
-  // the PC. F2 checks the other chunks of the fetch packet.
-  val pmpChunkBytes = 4
   tlb.io.req.bits.size  := log2Ceil(pmpChunkBytes).U
   tlb.io.req.bits.v     := io.ptw.status.v
   tlb.io.req.bits.prv   := io.ptw.status.prv
