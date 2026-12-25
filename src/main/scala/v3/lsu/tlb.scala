@@ -166,8 +166,11 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val homogeneous = widthMap(w => TLBPageLookup(edge.manager.managers, xLen, p(CacheBlockBytes), BigInt(1) << pgIdxBits, 1 << lgMaxSize)(mpu_physaddr(w)).homogeneous)
   val deny_access_to_debug = widthMap(w =>
     mpu_priv(w) <= PRV.M.U && p(DebugModuleKey).map(_.address.contains(mpu_physaddr(w))).getOrElse(false.B))
-  val prot_r   = widthMap(w => fastCheck(_.supportsGet, w) && !deny_access_to_debug(w) && pmp(w).io.r)
-  val prot_w   = widthMap(w => fastCheck(_.supportsPutFull, w) && !deny_access_to_debug(w) && pmp(w).io.w)
+  // The PMP must not refuse accesses to the Debug Module in Debug Mode (debug specification 1.0, appendix A.2).
+  val debug_mode_access = widthMap(w =>
+    mpu_priv(w) > PRV.M.U && p(DebugModuleKey).map(_.address.contains(mpu_physaddr(w))).getOrElse(false.B))
+  val prot_r   = widthMap(w => fastCheck(_.supportsGet, w) && !deny_access_to_debug(w) && (pmp(w).io.r || debug_mode_access(w)))
+  val prot_w   = widthMap(w => fastCheck(_.supportsPutFull, w) && !deny_access_to_debug(w) && (pmp(w).io.w || debug_mode_access(w)))
   val prot_al  = widthMap(w => fastCheck(_.supportsLogical, w))
   val prot_aa  = widthMap(w => fastCheck(_.supportsArithmetic, w))
   val prot_x   = widthMap(w => fastCheck(_.executable, w) && !deny_access_to_debug(w) && pmp(w).io.x)
