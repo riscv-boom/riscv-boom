@@ -529,7 +529,7 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
   uop.is_sys_pc2epc := inst === EBREAK || inst === ECALL
   uop.is_eret    := inst === ECALL || inst === EBREAK || inst === SRET || inst === MRET || inst === DRET
   uop.is_unique  := cs.inst_unique
-  uop.is_rocc    := inst(6,0).isOneOf("b0001011".U, "b0101011".U, "b1111011".U) && inst(14,12).isOneOf(0.U, 2.U, 3.U, 4.U, 6.U, 7.U)
+  uop.is_rocc    := inst(6,0).isOneOf("b0001011".U, "b0101011".U, "b1011011".U, "b1111011".U) && inst(14,12).isOneOf(0.U, 2.U, 3.U, 4.U, 6.U, 7.U)
   uop.flush_on_commit := cs.flush_on_commit || (csr_en && !csr_ren && io.csr_decode.write_flush)
 
 
