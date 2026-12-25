@@ -1073,6 +1073,12 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   val wb_forward_ld_addr  = RegNext(mem_forward_ld_addr)
   val wb_forward_stq_idx  = RegNext(mem_forward_stq_idx)
 
+  // Loads whose line is being released while they wait for its data
+  val released_in_flight = widthMap(w => VecInit((0 until numLdqEntries).map(i =>
+    do_release_search(w) && ldq(i).valid && ldq(i).bits.executed && !ldq(i).bits.succeeded &&
+    !io.dmem.resp.map(r => r.valid && r.bits.uop.uses_ldq && r.bits.uop.ldq_idx === i.U).reduce(_||_) &&
+    lcam_addr(w) >> blockOffBits === ldq(i).bits.addr.bits >> blockOffBits)))
+
   for (i <- 0 until numLdqEntries) {
     val l_valid = ldq(i).valid
     val l_bits  = ldq(i).bits
@@ -1099,6 +1105,18 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         // This load has been observed, so if a younger load to the same address has not
         // executed yet, this load must be squashed
         ldq(i).bits.observed := true.B
+
+        // An older load to the same address that is in flight will not search again,
+        // but it may return newer data, so this load must be squashed now
+        val passed_in_flight = (0 until numLdqEntries).map(j =>
+          released_in_flight(w)(j)                                             &&
+          IsOlder(j.U, i.U, ldq_head)                                          &&
+          ldq(j).bits.addr.bits(blockOffBits-1,3) === l_addr(blockOffBits-1,3) &&
+          (GenByteMask(ldq(j).bits.addr.bits, ldq(j).bits.uop.mem_size) & l_mask).orR).reduce(_||_)
+        when ((l_bits.executed || l_bits.succeeded || l_is_forwarding) && passed_in_flight) {
+          ldq(i).bits.order_fail := true.B
+          failed_loads(i)        := true.B
+        }
       } .elsewhen (do_st_search(w)                                                                                                &&
                    l_valid                                                                                                        &&
                    l_bits.addr.valid                                                                                              &&

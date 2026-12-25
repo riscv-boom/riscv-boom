@@ -1180,6 +1180,13 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
   val failed_load = WireInit(false.B)
 
+  // Loads whose line is being released while they wait for its data
+  val released_in_flight = widthMap(w => VecInit((0 until numLdqEntries).map(i =>
+    do_release_search(w) && ldq_valid(i) && ldq_executed(i) && !ldq_will_succeed(i) &&
+    lcam_addr(w) >> blockOffBits === ldq_addr(i).bits >> blockOffBits)))
+  // The searching load was passed by a younger load to the same address
+  val lcam_passed = WireInit(widthMap(w => false.B))
+
   for (i <- 0 until numLdqEntries) {
     // val l_bits  = ldq(i).bits
     val l_valid           = ldq_valid(i)
@@ -1212,6 +1219,18 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         // This load has been observed, so if a younger load to the same address has not
         // executed yet, this load must be squashed
         ldq_observed(i) := true.B
+
+        // An older load to the same address that is in flight will not search again,
+        // but it may return newer data, so this load must be squashed now
+        val passed_in_flight = (0 until numLdqEntries).map(j =>
+          released_in_flight(w)(j)                                             &&
+          IsOlder(j.U, i.U, GetRealLSQIdx(ldq_head))                           &&
+          ldq_addr(j).bits(blockOffBits-1,3) === l_addr.bits(blockOffBits-1,3) &&
+          (ldq_ld_byte_mask(j) & l_mask).orR).reduce(_||_)
+        when ((l_executed || l_succeeded) && passed_in_flight) {
+          ldq_order_fail(i) := true.B
+          failed_load := true.B
+        }
       }
       when (       do_st_search(w)                                     &&
                    l_valid                                             &&
@@ -1243,6 +1262,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                    mask_overlap(w)) {
 
         val searcher_is_older = lcam_younger_load_mask(w)(i)
+        when (searcher_is_older && (l_executed || l_will_succeed)) { lcam_passed(w) := true.B }
 
         when (searcher_is_older) {
           when ((l_executed || l_succeeded) &&
@@ -1439,10 +1459,11 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   // Task 3: Clr unsafe bit in ROB for succesful t_ranslations
   //         Delay this a cycle to avoid going ahead of the exception broadcast
   //         The unsafe bit is cleared on the first translation, so no need to fire for load wakeups
+  //         A load that was passed by a younger load stays unsafe until writeback, as the younger load may be squashed until then
   for (w <- 0 until lsuWidth) {
     io.core.clr_unsafe(w).valid := (
       RegNext(do_st_search(w)) ||
-      (!io.dmem.nack(w).valid && RegNext(do_ld_search(w) && !fired_load_agen(w) && !io.dmem.s1_kill(w) && RegNext(dmem_req_fire(w))))
+      (!io.dmem.nack(w).valid && RegNext(do_ld_search(w) && !fired_load_agen(w) && !io.dmem.s1_kill(w) && !lcam_passed(w) && RegNext(dmem_req_fire(w))))
     ) && !RegNext(failed_load)
     io.core.clr_unsafe(w).bits  := RegNext(lcam_uop(w).rob_idx)
   }
