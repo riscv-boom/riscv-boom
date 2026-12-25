@@ -290,17 +290,27 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
   val stq_nonempty = (0 until numStqEntries).map{ i => stq(i).valid }.reduce(_||_) =/= 0.U
 
+  // Loads and stores from the core have priority over releases from the dcache.
+  // Once a release has waited for 15 cycles, dispatch no more of them until it has fired. Otherwise it could wait forever.
+  val release_wait    = RegInit(0.U(4.W))
+  val release_starved = release_wait.andR
+  when (!io.dmem.release.valid || io.dmem.release.ready) {
+    release_wait := 0.U
+  } .elsewhen (!release_starved) {
+    release_wait := release_wait + 1.U
+  }
+
   var ldq_full = Bool()
   var stq_full = Bool()
 
   for (w <- 0 until coreWidth)
   {
     ldq_full = WrapInc(ld_enq_idx, numLdqEntries) === ldq_head
-    io.core.ldq_full(w)    := ldq_full
+    io.core.ldq_full(w)    := ldq_full || release_starved
     io.core.dis_ldq_idx(w) := ld_enq_idx
 
     stq_full = WrapInc(st_enq_idx, numStqEntries) === stq_head
-    io.core.stq_full(w)    := stq_full
+    io.core.stq_full(w)    := stq_full || release_starved
     io.core.dis_stq_idx(w) := st_enq_idx
 
     val dis_ld_val = io.core.dis_uops(w).valid && io.core.dis_uops(w).bits.uses_ldq && !io.core.dis_uops(w).bits.exception
