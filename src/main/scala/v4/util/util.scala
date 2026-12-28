@@ -503,7 +503,10 @@ class BranchKillableQueue[T <: boom.v4.common.HasBoomUOP](gen: T, entries: Int, 
     io.empty := main.io.empty && !out_valid
     io.count := main.io.count + out_valid
 
-    io.deq.valid := out_valid
+    // The consumer can accept this entry in the same cycle as the kill or flush.
+    // Do not expose it until the registered valid bit is cleared at the edge.
+    io.deq.valid := out_valid && !IsKilledByBranch(io.brupdate, false.B, out_uop) &&
+      !(io.flush && flush_fn(out_uop))
     io.deq.bits := out_reg
     io.deq.bits.uop := out_uop
 
@@ -564,7 +567,9 @@ class BranchKillableQueue[T <: boom.v4.common.HasBoomUOP](gen: T, entries: Int, 
     val out = Wire(gen)
     out             := ram(deq_ptr.value)
     out.uop         := uops(deq_ptr.value)
-    io.deq.valid            := !io.empty && valids(deq_ptr.value)
+    io.deq.valid            := !io.empty && valids(deq_ptr.value) &&
+      !IsKilledByBranch(io.brupdate, false.B, uops(deq_ptr.value)) &&
+      !(io.flush && flush_fn(uops(deq_ptr.value)))
     io.deq.bits             := out
 
     val ptr_diff = enq_ptr.value - deq_ptr.value
@@ -578,6 +583,11 @@ class BranchKillableQueue[T <: boom.v4.common.HasBoomUOP](gen: T, entries: Int, 
         Mux(deq_ptr.value > enq_ptr.value,
           entries.asUInt + ptr_diff, ptr_diff))
     }
+  }
+
+  when (io.deq.fire) {
+    assert(!IsKilledByBranch(io.brupdate, false.B, io.deq.bits.uop))
+    assert(!(io.flush && flush_fn(io.deq.bits.uop)))
   }
 }
 
