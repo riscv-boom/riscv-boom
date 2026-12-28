@@ -1873,7 +1873,12 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     hella_state := h_ready
   } .elsewhen (hella_state === h_s2) {
     io.hellacache.s2_xcpt := hella_xcpt
-    when (io.hellacache.s2_kill || hella_xcpt.asUInt =/= 0.U) {
+    when (hella_xcpt.asUInt =/= 0.U) {
+      // The request is in stage s1 of the D-cache. Drop it there: a faulting access, such as a
+      // PTE read that PMP denies, must not reach memory or a device. No response will come.
+      io.dmem.s1_kill(0) := true.B
+      hella_state := h_ready
+    } .elsewhen (io.hellacache.s2_kill) {
       hella_state := h_dead
     } .otherwise {
       hella_state := h_wait
