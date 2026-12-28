@@ -40,10 +40,11 @@ class BTBBranchPredictorBank(params: BoomBTBParams = BoomBTBParams())(implicit p
   val btbEntrySz = offsetSz + 1
 
   class BTBMeta extends Bundle {
+    val valid = Bool()
     val is_br = Bool()
     val tag   = UInt(tagSz.W)
   }
-  val btbMetaSz = tagSz + 1
+  val btbMetaSz = tagSz + 2
 
   class BTBPredictMeta extends Bundle {
     val write_way = UInt(log2Ceil(nWays).W)
@@ -81,7 +82,8 @@ class BTBBranchPredictorBank(params: BoomBTBParams = BoomBTBParams())(implicit p
 
   val s1_hit_ohs = VecInit((0 until bankWidth) map { i =>
     VecInit((0 until nWays) map { w =>
-      s1_req_rmeta(w)(i).tag === s1_req_tag(tagSz-1,0)
+      s1_req_rmeta(w)(i).valid &&
+        s1_req_rmeta(w)(i).tag === s1_req_tag(tagSz-1,0)
     })
   })
   val s1_hits     = s1_hit_ohs.map { oh => oh.reduce(_||_) }
@@ -151,15 +153,15 @@ class BTBBranchPredictorBank(params: BoomBTBParams = BoomBTBParams())(implicit p
   val s1_update_wbtb_mask = (UIntToOH(s1_update_cfi_idx) &
     Fill(bankWidth, s1_update.bits.cfi_idx.valid && s1_update.valid && s1_update.bits.cfi_taken && s1_update.bits.is_commit_update))
 
-  val s1_update_wmeta_mask = ((s1_update_wbtb_mask | s1_update.bits.br_mask) &
-    (Fill(bankWidth, s1_update.valid && s1_update.bits.is_commit_update) |
-     (Fill(bankWidth, s1_update.valid) & s1_update.bits.btb_mispredicts)
-    )
-  )
+  val s1_update_wmeta_mask =
+    ((s1_update_wbtb_mask | s1_update.bits.br_mask) &
+      Fill(bankWidth, s1_update.valid && s1_update.bits.is_commit_update)) |
+    (s1_update.bits.btb_mispredicts & Fill(bankWidth, s1_update.valid))
   val s1_update_wmeta_data = Wire(Vec(bankWidth, new BTBMeta))
 
   for (w <- 0 until bankWidth) {
-    s1_update_wmeta_data(w).tag     := Mux(s1_update.bits.btb_mispredicts(w), 0.U, s1_update_idx >> log2Ceil(nSets))
+    s1_update_wmeta_data(w).valid   := !s1_update.bits.btb_mispredicts(w)
+    s1_update_wmeta_data(w).tag     := s1_update_idx >> log2Ceil(nSets)
     s1_update_wmeta_data(w).is_br   := s1_update.bits.br_mask(w)
   }
 
