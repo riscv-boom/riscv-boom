@@ -916,20 +916,25 @@ class BoomFrontendModule(outer: BoomFrontend) extends LazyModuleImp(outer)
   val f4_correct_f2_ghist = s2_ghist =/= f4_decoded_ghist && enableGHistStallRepair.B
   val f4_correct_f3_ghist = f3.io.deq.bits.ghist =/= f4_decoded_ghist && enableGHistStallRepair.B
 
+  // The next packet starts with the pending half of this packet, unless this packet has a taken CFI.
+  // It was built differently if the BTB missed the CFI or predicted one that is not there.
+  val f4_keep_half  = f4.io.deq.bits.end_half.valid && !f4.io.deq.bits.cfi_idx.valid
+  val f4_stale_half = f4_keep_half =/= Mux(f3.io.deq.valid, f3.io.deq.bits.edge_inst(0), f2_prev_is_half)
   when (f4.io.deq.valid) {
-    when (f3.io.deq.valid && f3.io.deq.bits.pc === f4_decoded_target && !f4_correct_f3_ghist) {
+    when (f3.io.deq.valid && f3.io.deq.bits.pc === f4_decoded_target && !f4_correct_f3_ghist && !f4_stale_half) {
       f4.io.enq.bits.ghist := f4_decoded_ghist
-    } .elsewhen (!f3.io.deq.valid && s2_valid && s2_vpc === f4_decoded_target && !f4_correct_f2_ghist) {
+    } .elsewhen (!f3.io.deq.valid && s2_valid && s2_vpc === f4_decoded_target && !f4_correct_f2_ghist && !f4_stale_half) {
       f3.io.enq.bits.ghist := f4_decoded_ghist
-    } .elsewhen (!f3.io.deq.valid && !s2_valid && s1_vpc === f4_decoded_target && !f4_correct_f1_ghist) {
+    } .elsewhen (!f3.io.deq.valid && !s2_valid && s1_vpc === f4_decoded_target && !f4_correct_f1_ghist && !f4_stale_half) {
       s2_ghist := f4_decoded_ghist
-    } .elsewhen (( f3.io.deq.valid && (f3.io.deq.bits.pc =/= f4_decoded_target || f4_correct_f3_ghist)) ||
+    } .elsewhen (f4_stale_half ||
+                 ( f3.io.deq.valid && (f3.io.deq.bits.pc =/= f4_decoded_target || f4_correct_f3_ghist)) ||
                  (!f3.io.deq.valid &&  s2_valid && (s2_vpc =/= f4_decoded_target || f4_correct_f2_ghist)) ||
                  (!f3.io.deq.valid && !s2_valid &&  s1_valid && (s1_vpc =/= f4_decoded_target || f4_correct_f1_ghist)) ||
                  (!f3.io.deq.valid && !s2_valid && !s1_valid)) {
       f3_clear := true.B
       f2_clear := true.B
-      f2_prev_is_half := f4.io.deq.bits.end_half.valid && !f4.io.deq.bits.cfi_idx.valid
+      f2_prev_is_half := f4_keep_half
       f2_prev_half    := f4.io.deq.bits.end_half.bits
       f1_clear := true.B
 
