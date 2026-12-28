@@ -40,6 +40,7 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
   }
 
   class MicroBTBMeta extends Bundle {
+    val valid = Bool()
     val is_br = Bool()
     val tag   = UInt(tagSz.W)
     val ctr   = UInt(2.W)
@@ -69,7 +70,7 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
 
   val s1_hit_ohs = VecInit((0 until bankWidth) map { i =>
     VecInit((0 until nWays) map { w =>
-      meta(w)(i).tag === s1_req_tag(tagSz-1,0)
+      meta(w)(i).valid && meta(w)(i).tag === s1_req_tag(tagSz-1,0)
     })
   })
   val s1_hits     = s1_hit_ohs.map { oh => oh.reduce(_||_) }
@@ -133,12 +134,21 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
 
   // Write the meta
   for (w <- 0 until bankWidth) {
-    when (s1_update.valid && s1_update.bits.is_commit_update &&
+    when (s1_update.valid && s1_update.bits.btb_mispredicts(w)) {
+      // Clear every matching way in this fully-associative bank so duplicate
+      // allocations of the same PC cannot keep predicting a stale JAL target.
+      for (way <- 0 until nWays) {
+        when (meta(way)(w).tag === s1_update_idx) {
+          meta(way)(w).valid := false.B
+        }
+      }
+    } .elsewhen (s1_update.valid && s1_update.bits.is_commit_update &&
       (s1_update.bits.br_mask(w) ||
         (s1_update_cfi_idx === w.U && s1_update.bits.cfi_taken && s1_update.bits.cfi_idx.valid))) {
       val was_taken = (s1_update_cfi_idx === w.U && s1_update.bits.cfi_idx.valid &&
         (s1_update.bits.cfi_taken || s1_update.bits.cfi_is_jal))
 
+      meta(s1_update_write_way)(w).valid := true.B
       meta(s1_update_write_way)(w).is_br := s1_update.bits.br_mask(w)
       meta(s1_update_write_way)(w).tag   := s1_update_idx
       meta(s1_update_write_way)(w).ctr   := Mux(!s1_update_meta.hits(w),
