@@ -40,6 +40,7 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
   }
 
   class MicroBTBMeta extends Bundle {
+    val valid = Bool()
     val is_br = Bool()
     val tag   = UInt(tagSz.W)
     val ctr   = UInt(2.W)
@@ -69,7 +70,7 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
 
   val s1_hit_ohs = VecInit((0 until bankWidth) map { i =>
     VecInit((0 until nWays) map { w =>
-      meta(w)(i).tag === s1_req_tag(tagSz-1,0)
+      meta(w)(i).valid && meta(w)(i).tag === s1_req_tag(tagSz-1,0)
     })
   })
   val s1_hits     = s1_hit_ohs.map { oh => oh.reduce(_||_) }
@@ -113,10 +114,12 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
   val s1_update_meta    = s1_update.bits.meta.asTypeOf(new MicroBTBPredictMeta)
   val s1_update_write_way = s1_update_meta.write_way
 
-  val max_offset_value = (~(0.U)((offsetSz-1).W)).asSInt
+  val max_offset_value = Cat(0.B, ~(0.U((offsetSz-1).W))).asSInt
   val min_offset_value = Cat(1.B, (0.U)((offsetSz-1).W)).asSInt
-  val new_offset_value = (s1_update.bits.target.asSInt -
+  val new_offset_value = (s1_update.bits.target.asSInt -&
     (s1_update.bits.pc + (s1_update.bits.cfi_idx.bits << 1)).asSInt)
+  val offset_fits = new_offset_value <= max_offset_value &&
+    new_offset_value >= min_offset_value
 
   val s1_update_wbtb_data     = Wire(new MicroBTBEntry)
   s1_update_wbtb_data.offset := new_offset_value
@@ -127,7 +130,8 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
     Fill(bankWidth, s1_update.valid && s1_update.bits.is_commit_update))
 
   // Write the BTB with the target
-  when (s1_update.valid && s1_update.bits.cfi_taken && s1_update.bits.cfi_idx.valid && s1_update.bits.is_commit_update) {
+  when (s1_update.valid && s1_update.bits.cfi_taken && s1_update.bits.cfi_idx.valid &&
+    s1_update.bits.is_commit_update && offset_fits) {
     btb(s1_update_write_way)(s1_update_cfi_idx).offset := new_offset_value
   }
 
@@ -138,13 +142,25 @@ class FAMicroBTBBranchPredictorBank(params: BoomFAMicroBTBParams = BoomFAMicroBT
         (s1_update_cfi_idx === w.U && s1_update.bits.cfi_taken && s1_update.bits.cfi_idx.valid))) {
       val was_taken = (s1_update_cfi_idx === w.U && s1_update.bits.cfi_idx.valid &&
         (s1_update.bits.cfi_taken || s1_update.bits.cfi_is_jal))
+      val is_unrepresentable_cfi =
+        s1_update.bits.cfi_idx.valid && s1_update_cfi_idx === w.U &&
+        s1_update.bits.cfi_taken && !offset_fits
 
-      meta(s1_update_write_way)(w).is_br := s1_update.bits.br_mask(w)
-      meta(s1_update_write_way)(w).tag   := s1_update_idx
-      meta(s1_update_write_way)(w).ctr   := Mux(!s1_update_meta.hits(w),
-        Mux(was_taken, 3.U, 0.U),
-        bimWrite(meta(s1_update_write_way)(w).ctr, was_taken)
-      )
+      when (is_unrepresentable_cfi) {
+        // An unrepresentable taken target must invalidate any matching entry
+        // rather than storing a truncated offset, without evicting an unrelated way.
+        when (s1_update_meta.hits(w) || meta(s1_update_write_way)(w).tag === s1_update_idx) {
+          meta(s1_update_write_way)(w).valid := false.B
+        }
+      } .otherwise {
+        meta(s1_update_write_way)(w).is_br := s1_update.bits.br_mask(w)
+        meta(s1_update_write_way)(w).tag   := s1_update_idx
+        meta(s1_update_write_way)(w).valid := true.B
+        meta(s1_update_write_way)(w).ctr   := Mux(!s1_update_meta.hits(w),
+          Mux(was_taken, 3.U, 0.U),
+          bimWrite(meta(s1_update_write_way)(w).ctr, was_taken)
+        )
+      }
     }
   }
 
