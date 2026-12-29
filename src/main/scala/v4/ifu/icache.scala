@@ -197,7 +197,7 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
     }
     if (enableICacheDelay) {
       if (icacheSinglePorted)
-        s2_dout := array.read(RegNext(mem_idx), RegNext(!wen && s0_ren))
+        s2_dout := array.read(RegNext(mem_idx), RegNext(s0_ren) && !refill_one_beat)
       else
         s2_dout := array.read(RegNext(mem_idx), RegNext(s0_ren))
     } else {
@@ -249,8 +249,8 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
 
     if (enableICacheDelay) {
       if (icacheSinglePorted) {
-        rdata_0 := array_0.read(RegNext(mem_idx0), RegNext(!wen && s0_ren))
-        rdata_1 := array_1.read(RegNext(mem_idx1), RegNext(!wen && s0_ren))
+        rdata_0 := array_0.read(RegNext(mem_idx0), RegNext(s0_ren) && !refill_one_beat)
+        rdata_1 := array_1.read(RegNext(mem_idx1), RegNext(s0_ren) && !refill_one_beat)
       } else {
         rdata_0 := array_0.read(RegNext(mem_idx0), RegNext(s0_ren))
         rdata_1 := array_1.read(RegNext(mem_idx1), RegNext(s0_ren))
@@ -291,7 +291,10 @@ class ICacheModule(outer: ICache) extends LazyModuleImp(outer)
   io.resp.bits.data := s2_data
   io.resp.bits.ae := DontCare
   io.resp.bits.replay := DontCare
-  io.resp.valid := s2_valid && s2_hit
+  // With enableICacheDelay, the data arrays are read in s1. If a refill writes them in this cycle,
+  // the fetch gets no data and the frontend replays it.
+  val s2_read_lost = if (enableICacheDelay) RegNext(refill_one_beat) else false.B
+  io.resp.valid := s2_valid && s2_hit && !s2_read_lost
 
   tl_out.a.valid := s2_miss && !refill_valid && !io.s2_kill
   tl_out.a.bits := edge_out.Get(
