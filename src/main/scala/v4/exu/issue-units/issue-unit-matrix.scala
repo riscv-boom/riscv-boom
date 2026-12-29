@@ -232,7 +232,7 @@ class IssueUnitAgeMatrix(
       for (j <- 0 until numIssueSlots) {
       // issue_age_mask(i)(j) := slots_age_matrix(i)(j) & iss_ready(i)
       // to make something 1, something has to be valid, and there can be no older valid items in the queue
-        issue_oldest_oh(i)(j) := !((slots_age_matrix(i).asUInt & iss_ready(i).asUInt).orR) && iss_ready(i)(j)
+        issue_oldest_oh(i)(j) := !((slots_age_matrix(j).asUInt & iss_ready(i).asUInt).orR) && iss_ready(i)(j)
       }
     // if there is an issue ready, then the issue oldest one hot must have at least 1
       assert(!iss_ready(i).asUInt.orR | issue_oldest_oh(i).asUInt.orR)
