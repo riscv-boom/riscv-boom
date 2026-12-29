@@ -401,6 +401,10 @@ class Rob(
         rob_bsy(row_idx)      := false.B
         rob_unsafe(row_idx)   := false.B
         rob_predicated(row_idx)  := wb_resp.bits.predicated
+        // A short forward branch does not report to brupdate, it writes its direction as a predicate
+        if (boomParams.enableTraceCoreIngress) {
+          when (wb_uop.is_sfb_br) { rob_uop(row_idx).taken := wb_resp.bits.data(0) }
+        }
         when (wb_resp.bits.fflags.valid) {
           assert(!rob_fflags(row_idx).valid)
 
@@ -444,7 +448,7 @@ class Rob(
     when (io.csr_replay.valid && MatchBank(GetBankIdx(io.csr_replay.bits.uop.rob_idx))) {
       rob_exception(GetRowIdx(io.csr_replay.bits.uop.rob_idx)) := true.B
     }
-    can_throw_exception(w) := rob_val(rob_head) && rob_exception(rob_head)
+    can_throw_exception(w) := rob_val(rob_head) && rob_exception(rob_head) && !io.trace_stall
 
     //-----------------------------------------------
     // Commit
