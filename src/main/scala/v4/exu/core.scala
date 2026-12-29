@@ -1446,20 +1446,26 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
   }
 
   if (boomParams.enableTraceCoreIngress) {
+    // An instruction that traps does not commit. It goes out in slot 0, no other instruction commits in that cycle.
+    val trace_xcpt = RegNext(rob.io.com_xcpt.valid)
+    val trace_xcpt_interrupt = RegNext(rob.io.com_xcpt.bits.cause(xLen - 1))
     for (w <- 0 until coreWidth) {
+        val is_xcpt = trace_xcpt && (w == 0).B
         val trace_ingress = Module(new TraceCoreIngress(traceIngressParams))
-        trace_ingress.io.in.valid := RegNext(rob.io.commit.arch_valids(w))
+        trace_ingress.io.in.valid := RegNext(rob.io.commit.arch_valids(w)) || is_xcpt
         // this is predicted to be taken, but since it is commited, it must have been predicted correctly
-        trace_ingress.io.in.taken := RegNext(rob.io.commit.uops(w).taken) 
+        // (a short forward branch is never predicted, the ROB sets its bit when it executes)
+        trace_ingress.io.in.taken := RegNext(rob.io.commit.uops(w).taken)
         trace_ingress.io.in.is_branch := RegNext(rob.io.commit.uops(w).is_br)
         trace_ingress.io.in.is_jal := RegNext(rob.io.commit.uops(w).is_jal)
         trace_ingress.io.in.is_jalr := RegNext(rob.io.commit.uops(w).is_jalr)
         trace_ingress.io.in.insn := RegNext(rob.io.commit.uops(w).debug_inst)
-        trace_ingress.io.in.pc := RegNext(rob.io.commit.uops(w).debug_pc)
-        trace_ingress.io.in.is_compressed := RegNext(rob.io.commit.uops(w).is_rvc)
-        trace_ingress.io.in.interrupt := RegNext(rob.io.com_xcpt.valid && rob.io.com_xcpt.bits.cause(xLen - 1)) && (w == 0).B
-        trace_ingress.io.in.exception := RegNext(rob.io.com_xcpt.valid && !rob.io.com_xcpt.bits.cause(xLen - 1)) && (w == 0).B
-        trace_ingress.io.in.trap_return := RegNext(rob.io.commit.uops(w).is_eret)
+        trace_ingress.io.in.pc := Mux(is_xcpt, csr.io.pc, RegNext(rob.io.commit.uops(w).debug_pc))
+        trace_ingress.io.in.is_compressed := Mux(is_xcpt, RegNext(rob.io.com_xcpt.bits.is_rvc), RegNext(rob.io.commit.uops(w).is_rvc))
+        trace_ingress.io.in.interrupt := is_xcpt && trace_xcpt_interrupt
+        // ECALL and EBREAK commit like the ERETs, but they are exceptions
+        trace_ingress.io.in.exception := Mux(is_xcpt, !trace_xcpt_interrupt, RegNext(rob.io.commit.uops(w).is_sys_pc2epc))
+        trace_ingress.io.in.trap_return := RegNext(rob.io.commit.uops(w).is_eret && !rob.io.commit.uops(w).is_sys_pc2epc)
         io.trace_core_ingress.get.group(w) <> trace_ingress.io.out
     }
     io.trace_core_ingress.get.ctx := RegNext(csr.io.ptbr.asid)
