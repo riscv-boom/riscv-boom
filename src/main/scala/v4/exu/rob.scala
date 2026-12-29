@@ -740,9 +740,20 @@ class Rob(
     val next_rob_pnr_idx = Mux(unsafe_entry_in_rob,
                                AgePriorityEncoder(rob_unsafe_masked, rob_head_idx),
                                rob_tail << log2Ceil(coreWidth) | PriorityEncoder(~rob_tail_vals.asUInt))
-    rob_pnr := next_rob_pnr_idx >> log2Ceil(coreWidth)
-    if (coreWidth > 1)
-      rob_pnr_lsb := next_rob_pnr_idx(log2Ceil(coreWidth)-1, 0)
+    // When a rollback or a mispredict moves the tail back, the killed instructions are
+    // still valid in this cycle, so prevent the PNR from overrunning the new tail.
+    when (rob_state === s_rollback) {
+      rob_pnr     := rob_head
+      rob_pnr_lsb := 0.U
+    } .elsewhen (io.brupdate.b2.mispredict &&
+                 !IsOlder(next_rob_pnr_idx, io.brupdate.b2.uop.rob_idx, rob_head_idx)) {
+      rob_pnr     := WrapInc(brupdate_b2_rob_row, numRobRows)
+      rob_pnr_lsb := 0.U
+    } .otherwise {
+      rob_pnr := next_rob_pnr_idx >> log2Ceil(coreWidth)
+      if (coreWidth > 1)
+        rob_pnr_lsb := next_rob_pnr_idx(log2Ceil(coreWidth)-1, 0)
+    }
   } else {
     val safe_to_inc = rob_state === s_normal || rob_state === s_wait_till_empty
     val do_inc_row = !rob_pnr_unsafe.reduce(_||_) && !(rob_pnr === rob_tail && !io.brupdate.b2.mispredict)
