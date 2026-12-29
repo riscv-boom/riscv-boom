@@ -424,6 +424,8 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
   //       ERETs are reported to the CSR two cycles before we send the flush
   //       Exceptions are reported to the CSR on the cycle we send the flush
   // This discrepency should be resolved elsewhere.
+  // The trace encoder can delay the commit of an ERET, so keep the target from the cycle in which the ERET executes.
+  val eret_pc = RegEnable(csr.io.evec, csr.io.eret)
   when (RegNext(rob.io.flush.valid)) {
     io.ifu.redirect_val   := true.B
     io.ifu.redirect_flush := true.B
@@ -434,9 +436,7 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
     new_ghist.ras_idx := io.ifu.rrd_ftq_resps(0).entry.ras_idx
     io.ifu.redirect_ghist := new_ghist
     when (FlushTypes.useCsrEvec(flush_typ)) {
-      io.ifu.redirect_pc  := Mux(flush_typ === FlushTypes.eret,
-                                 ShiftRegister(csr.io.evec, 3),
-                                 csr.io.evec)
+      io.ifu.redirect_pc  := Mux(flush_typ === FlushTypes.eret, eret_pc, csr.io.evec)
     } .otherwise {
       val flush_pc = (AlignPCToBoundary(io.ifu.rrd_ftq_resps(0).pc, icBlockBytes)
                       + RegNext(rob.io.flush.bits.pc_lob)
