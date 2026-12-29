@@ -257,7 +257,7 @@ class IssueUnitCollapsing(
       issue_slots(i).iss_uop.is_jalr -> issue_slot_past_pnr,
       issue_slots(i).iss_uop.fu_code(FC_MUL) -> issue_slot_past_pnr,
       issue_slots(i).iss_uop.fu_code(FC_DIV) -> issue_slot_past_pnr,
-      issue_slots(i).iss_uop.fu_code(FC_AGEN) -> (issue_slots(i).iss_uop.rob_idx === io.rob_head)
+      (issue_slots(i).iss_uop.fu_code(FC_AGEN) && (iqType == IQ_MEM).B) -> (issue_slots(i).iss_uop.rob_idx === io.rob_head) // FP stores also have FC_AGEN in the FP queue
     ))
     val can_issue_sni = issue_past_pnr | !enableConservativeSNI.B
 
