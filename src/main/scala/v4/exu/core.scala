@@ -483,7 +483,9 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
       ftq_ghist,
       next_ghist)
     io.ifu.redirect_ghist.current_saw_branch_not_taken := use_same_ghist
-  } .elsewhen (rob.io.flush_frontend || brupdate.b1.mispredict_mask =/= 0.U) {
+  } .elsewhen (rob.io.flush_frontend || brupdate.b1.mispredict_mask =/= 0.U || RegNext(csr.io.eret)) {
+    // ECALL, EBREAK and xRET change the privilege mode two cycles before their flush.
+    // Stop the wrong path in the cycle of the change: its fetches would use the new mode.
     io.ifu.redirect_flush   := true.B
   }
 
