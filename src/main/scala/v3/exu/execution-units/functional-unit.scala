@@ -529,10 +529,12 @@ class MemAddrCalcUnit(implicit p: Parameters)
 
   val ma_ld  = io.req.valid && io.req.bits.uop.uopc === uopLD && misaligned
   val ma_st  = io.req.valid && (io.req.bits.uop.uopc === uopSTA || io.req.bits.uop.uopc === uopAMO_AG) && misaligned
-  val dbg_bp = io.req.valid && ((io.req.bits.uop.uopc === uopLD  && bkptu.io.debug_ld) ||
-                                (io.req.bits.uop.uopc === uopSTA && bkptu.io.debug_st))
-  val bp     = io.req.valid && ((io.req.bits.uop.uopc === uopLD  && bkptu.io.xcpt_ld) ||
-                                (io.req.bits.uop.uopc === uopSTA && bkptu.io.xcpt_st))
+  // AMOs match load and store triggers. SC only matches store triggers.
+  val is_amo_ag = io.req.bits.uop.uopc === uopAMO_AG
+  val bp_ld  = io.req.bits.uop.uopc === uopLD  || (is_amo_ag && io.req.bits.uop.mem_cmd =/= M_XSC)
+  val bp_st  = io.req.bits.uop.uopc === uopSTA || is_amo_ag
+  val dbg_bp = io.req.valid && ((bp_ld && bkptu.io.debug_ld) || (bp_st && bkptu.io.debug_st))
+  val bp     = io.req.valid && ((bp_ld && bkptu.io.xcpt_ld)  || (bp_st && bkptu.io.xcpt_st))
 
   def checkExceptions(x: Seq[(Bool, UInt)]) =
     (x.map(_._1).reduce(_||_), PriorityMux(x))
